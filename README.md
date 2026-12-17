@@ -1,95 +1,134 @@
 # Open Skydive
 
-**An open-source, real-time voice + live-video AI computer-use assistant for Linux**, built in pure Rust with native Wayland XDG Portals, click-through desktop annotations, and first-class integration with [Hex by OpenCode](https://github.com/anomalyco/hex).
+**Talk to your Linux desktop. It sees your screen and acts in real time.**  
+Open-source, local-first voice + live-video AI co-pilot for Linux (Wayland & X11).
 
-Zero hosted backend. Zero root daemons. Runs on any normal Linux laptop with Bring-Your-Own-Key (BYOK) Gemini Live API (and pluggable brain architecture for future OpenAI/Anthropic/Ollama backends).
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Platform: Linux](https://img.shields.io/badge/Platform-Linux%20Wayland%20%7C%20X11-111827.svg)](#install)
+[![Rust + Electron](https://img.shields.io/badge/Built%20with-Rust%20%2B%20Electron-0a7aff.svg)](#how-it-works)
 
----
-
-## Features
-
-- **Live Desktop Video Stream (Not a Slow Screenshot Loop):** Uses a single combined XDG Desktop Portal session (`RemoteDesktop` + `ScreenCast` via pure-Rust `ashpd`) and PipeWire (`gst-launch-1.0 pipewiresrc`) to stream downscaled frames continuously into the Gemini Live WebSocket.
-- **Perceptual Frame Diffing (50–80% Lower Token Burn):** Computes a 64-bit dHash on raw RGB frames in <50 µs and skips JPEG encoding & upload whenever the screen hasn't changed.
-- **Hex Local Streaming Voice + Direct Mic Fallback:**
-  - Automatically discovers a running [Hex](https://github.com/anomalyco/hex) desktop app (`~/.local/share/hex/local-api.json`) and streams microphone audio through Hex's `/streams` SSE API for **live local partial transcripts** (speculative start while you're still speaking).
-  - If Hex isn't running, seamlessly falls back to streaming 16 kHz mono PCM from PipeWire (`pw-record` / `parec`) directly to Gemini Live's native audio input.
-- **"Show Me" Click-Through Annotations + "Do It" Actuation:**
-  - Pure-Rust transparent ARGB32 click-through overlay (`x11rb` + `tiny-skia` + `fontdue`) draws glowing circles, arrows, highlight boxes, and floating text notes directly over any app without intercepting your clicks.
-  - Top-center floating **Skydive Command Pill** (draggable, click to type, `MIC` mute toggle, `CLR` annotations, red `STOP` button, and inline `ALLOW`/`DENY` safety confirmation bar).
-- **Zero-Root Wayland Security & Guardrails:**
-  - Persists an owner-only (`0600`) XDG Portal restore token so GNOME/KDE only prompts for permission once — no `sudo`, no `/dev/uinput`, no `input` group required.
-  - **Human always wins:** Moving your mouse immediately yields control; pressing **`Esc` twice within 1 second** or clicking **STOP** aborts immediately.
-  - **Synchronous safety gate:** Pauses and requires explicit `ALLOW`/`DENY` before sensitive clicks (send, delete, pay, submit), destructive terminal commands, or runaway action loops.
-  - **Session budget guardrails:** Non-blocking notices at 10–40% and automatic pause-and-confirm at 50% of your configured session frame cap.
-  - **Ephemeral media:** Desktop frames and mic audio are never written to disk.
+- Runs on **any laptop CPU** with embedded **Sherpa-ONNX** streaming speech recognition (~42 MB, zero Python, zero GPU required), or **100% offline on a GPU machine** with Ollama / vLLM (`qwen3-vl:8b`), or at cloud speed with **Gemini Live**.
 
 ---
 
-## Architecture (Laptop-First, Zero Central Server)
+## Things you can say
+
+| Say | What happens |
+| --- | --- |
+| *"Open Teams"* · *"Open Files"* · *"Open Settings"* | Launches any installed APT, Snap, Flatpak, or user `.desktop` app directly (indexed once at startup) |
+| *"Open Desktop"* · *"Open Downloads"* | Opens your folder straight in the file manager |
+| *"Turn the volume down"* · *"Mute"* | Adjusts PipeWire system audio immediately (<20 ms local fast-path, no window needed) |
+| *"Close the other Brave window, keep my lectures"* | Uses the GNOME Window Bridge (`list_windows` → `close_window`) so only the target window closes |
+| *"Open my camera so I can show you this paper"* | Opens your webcam app and reads what you hold up through the live desktop stream |
+| *"Circle the search bar and add a note"* | Draws click-through highlights, arrows, boxes, and notes directly over any app |
+| *"When I snap my finger, close the tab"* | Registers an on-device <40 ms acoustic trigger (supports finger snap, double-snap, clap, and custom phrases) |
+
+---
+
+## How it works
 
 ```text
-┌─────────────────────────────────────────────────────────────────────────┐
-│                    YOUR LINUX LAPTOP (Single Rust Binary)               │
-│                                                                         │
-│  Hex /streams SSE (local STT)   XDG Portal (RemoteDesktop + ScreenCast) │
-│   OR pw-record / parec 16kHz     └─► PipeWire -> GStreamer -> RGB dHash │
-│              │                                         │                │
-│              └──────────────► Engine Core ◄────────────┘                │
-│                               │    │    │                               │
-│     ┌─────────────────────────┘    │    └───────────────────────┐       │
-│     ▼                              ▼                            ▼       │
-│  Gemini Live API           Synchronous Safety Gate       Pure-Rust HUD  │
-│  (TLS WSS + x-goog-api-key) - Sensitive confirm gate     & Click-Through│
-│  - Live video + audio       - Human mouse takeover       Annotation     │
-│  - Tool calls               - Esc×2 kill switch          Canvas (x11rb  │
-│  - Sliding window + resume  - 50% budget pause           + tiny-skia)   │
-└─────────────────────────────────────────────────────────────────────────┘
+your voice ──► Sherpa-ONNX (42 MB CPU) ──► Fast-Path (<20 ms local) ──► your Linux desktop
+               or Direct Mic / Earlybird   + Live PipeWire Video        XDG RemoteDesktop Portal
+                                           + Gemini Live / Ollama VLM   GNOME Window Bridge
+                                                                        Frosted 60 FPS Overlay
 ```
+
+1. **Streaming Voice (CPU-native, zero GPU needed):**
+   - **Embedded Sherpa-ONNX (`--voice sherpa`):** Statically linked `sherpa-onnx` + quantized `Zipformer-EN-20M` (~42 MB int8, auto-downloaded on first run). Runs ~10× faster than real time on a normal laptop CPU with ~650 ms endpoint detection — no Python, no external daemon, no GPU.
+   - **Direct Mic (`--voice directmic`):** Streams 16 kHz PipeWire audio straight to Gemini Live's native server-side VAD.
+   - **Earlybird-29M (`--voice earlybird`)** and **Hex (`--voice hex`)** are also supported out of the box.
+2. **Speculative Fast-Path (<20 ms local):** Obvious commands (*open app*, *open folder*, *volume up/down*, *mute*, *clear drawings*) fire locally the instant the words land — before waiting on any LLM.
+3. **Live Desktop Video + Invisible Coordinate Ruler:** Streams downscaled PipeWire video frames (`gst-launch-1.0 pipewiresrc`), skips unchanged static frames via a 64-bit dHash (cutting visual tokens 50–80%), and stamps a faint 0–1000 coordinate ruler only onto outgoing model frames (never visible on your monitor).
+4. **Pluggable Brain (Cloud or 100% Offline GPU):**
+   - **Cloud Live (`--provider gemini`):** Persistent TLS WebSocket to Gemini Live (`gemini-4-live`, `gemini-3.8-live`, `gemini-3.1-flash-live-preview`). Works smoothly on any non-GPU laptop.
+   - **100% Local GPU (`--provider local`):** Any OpenAI-compatible vision endpoint (`Ollama`, `vLLM`, `llama.cpp`, e.g. `qwen3-vl:8b` at `http://127.0.0.1:11434/v1`) — zero API keys, zero cloud uploads.
+5. **Frosted Capsule HUD & Click-Through Canvas:** Minimal `464×52` frosted glass capsule with a 4-bar live mic level meter, crisp single-line status/caption, circular Stop button, and a click-through annotation layer that stays completely unmapped whenever empty.
+
+---
+
+## Runs on CPU-only laptops *and* GPU machines
+
+| Setup | Hardware needed | What runs locally | Cloud needed? |
+| --- | --- | --- | --- |
+| **Voice + Fast-Path + Gemini Live** | Any Linux laptop (CPU only) | Sherpa-ONNX STT + Snap/Clap triggers + Fast-Path + Overlay | Gemini API key |
+| **100% Offline Local** | Linux machine with GPU (8+ GB VRAM) | Sherpa-ONNX STT + Fast-Path + Ollama/vLLM `qwen3-vl:8b` | **None ($0, fully offline)** |
 
 ---
 
 ## Install
 
 ### Debian / Ubuntu (`apt.0x-adnan.com`)
+
 ```bash
 curl -fsSL https://apt.0x-adnan.com/open-skydive.gpg | sudo gpg --batch --yes --dearmor -o /usr/share/keyrings/open-skydive.gpg &&
 echo "deb [signed-by=/usr/share/keyrings/open-skydive.gpg] https://apt.0x-adnan.com stable main" | sudo tee /etc/apt/sources.list.d/open-skydive.list &&
 sudo apt update && sudo apt install open-skydive
 ```
 
-Or download the `.deb` or `.AppImage` directly from [GitHub Releases](https://github.com/0xAdnan/open-skydive/releases/latest).
+Or download the `.deb` / `.AppImage` directly from [GitHub Releases](https://github.com/0xAdnan/open-skydive/releases/latest).
 
-### Build from source (zero C `-dev` headers needed!)
+### Build from source (zero C `-dev` headers needed)
+
 ```bash
 git clone https://github.com/0xAdnan/open-skydive.git
 cd open-skydive
 cargo build --release
-cd desktop && npm install && npm run build:deb
+./target/release/open-skydive setup
 ```
 
-### 100% Local & Offline on a GPU Linux Machine (Zero API Keys!)
-Pair **Earlybird-29M** (16.8 MB streaming CPU STT that predicts words ~90 ms before you finish saying them) + our **<20 ms local fast-path** + **Ollama (`qwen3-vl:8b`)** or **vLLM**:
+*(Optional: build the Electron desktop app & `.deb` installer: `cd desktop && npm install && npm run build:deb`.)*
+
+---
+
+## Quick start
+
+### Option A: Embedded CPU Sherpa-ONNX + Gemini Live (any laptop, no GPU needed)
 
 ```bash
-# 1. Pull a fast local vision model on your GPU machine
-ollama pull qwen3-vl:8b
-
-# 2. One-time Earlybird-29M local streaming STT setup (16.8 MB, MIT)
-python3 -m venv ~/.local/share/open-skydive/earlybird-venv
-~/.local/share/open-skydive/earlybird-venv/bin/pip install torch "transformers>=5" soundfile huggingface_hub numpy
-
-# 3. Run 100% locally (zero bytes leave your laptop!)
-open-skydive run --provider local --model qwen3-vl:8b --voice earlybird
+open-skydive download-stt
+export GEMINI_API_KEY="your-key"
+open-skydive run --voice sherpa
 ```
 
-### First Run & Optional Hex Local Voice
-1. Launch **Open Skydive** from your Applications menu (or run `open-skydive setup` then `open-skydive run --speak`).
-2. Paste your Gemini API key in **Settings & Keys** (saved `0600` owner-only).
-3. *(Optional)* Install [Hex by OpenCode](https://anoma.ly/hex) (`curl -fsSL https://anoma.ly/hex/install-linux.sh | sh && hex model install && hex start`) for 100% local on-device speech-to-text.
-4. Say things like **"Open Teams"**, **"Close Docker"**, **"Open Desktop"**, **"Circle the search bar"**, or **"When I snap my finger, close the tab"**.
+### Option B: 100% Local & Offline on a GPU Linux machine (zero API keys)
+
+```bash
+ollama pull qwen3-vl:8b
+open-skydive download-stt
+open-skydive run --provider local --model qwen3-vl:8b --voice sherpa
+```
+
+### Option C: Direct Mic to Gemini Live (zero model downloads)
+
+```bash
+export GEMINI_API_KEY="your-key"
+open-skydive run --voice directmic
+```
+
+*(Add `--speak` if you want spoken voice replies out loud; by default Open Skydive acts silently and shows concise text in the frosted capsule.)*
+
+---
+
+## Controls
+
+| Control | Action |
+| --- | --- |
+| **Click capsule** | Type a command directly (`Enter` submits) |
+| **Drag left meter** | Move the frosted capsule anywhere on screen |
+| **Click `■` or press `Esc` twice** | Stop immediately |
+| **Move your mouse** | Automatically yields pointer control back to you |
+
+---
+
+## Security & privacy
+
+- **Zero root privileges:** Uses unprivileged XDG Desktop Portals (`RemoteDesktop` + `ScreenCast`) with a one-time owner-only (`0600`) restore token.
+- **No stored media:** Screen frames and mic audio stay strictly in bounded in-memory channels and are never written to disk.
+- **Strict secret hygiene:** API keys travel in TLS `x-goog-api-key` headers (never URLs), are redacted from all logs/errors, and `~/.config/open-skydive/config.toml` is created mode `0600`. See [SECURITY.md](SECURITY.md).
 
 ---
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

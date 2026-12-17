@@ -235,6 +235,9 @@ pub async fn spawn_voice_pipeline(
     let hex_status = detect_hex_status().await;
 
     match source {
+        VoiceSource::Sherpa => {
+            crate::sherpa::spawn_sherpa_worker(control, tx).await?;
+        }
         VoiceSource::Earlybird => {
             spawn_earlybird_worker(control, tx)?;
         }
@@ -379,6 +382,14 @@ fn spawn_earlybird_worker(control: VoiceControl, tx: mpsc::Sender<VoiceEvent>) -
 }
 
 /// Spawns `pw-record` (PipeWire native) or `parec` (PulseAudio compat) producing 16 kHz mono s16le PCM.
+pub fn spawn_mic_pcm_process_pub() -> Result<tokio::process::Child> {
+    spawn_mic_pcm_process()
+}
+
+pub fn compute_pcm16_rms_norm_pub(pcm: &[u8]) -> f32 {
+    compute_pcm16_rms_norm(pcm)
+}
+
 fn spawn_mic_pcm_process() -> Result<tokio::process::Child> {
     if which_exists("pw-record") {
         let mut cmd = Command::new("pw-record");

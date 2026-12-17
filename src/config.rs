@@ -64,6 +64,8 @@ impl Default for BrainProvider {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum VoiceSource {
+    /// Embedded pure-Rust Sherpa-ONNX local CPU streaming STT (Zipformer-20M int8, ~25 MB, zero Python/GPU).
+    Sherpa,
     /// Use running Hex desktop app (/streams local STT) if detected; otherwise stream mic audio directly to Gemini Live.
     Auto,
     /// Local 16.8 MB Earlybird-29M streaming CPU STT (predicts words ~90ms early, MIT, 100% offline).

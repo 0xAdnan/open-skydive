@@ -8,6 +8,7 @@ mod hex;
 mod overlay;
 mod portal;
 mod safety;
+mod sherpa;
 mod triggers;
 
 use anyhow::Result;
@@ -68,6 +69,8 @@ enum Commands {
     ResetPortal,
     /// One-command Linux desktop setup (enables accessibility, installs GNOME Window Bridge extension & app launcher)
     Setup,
+    /// Pre-download the embedded CPU-native Sherpa-ONNX streaming speech model (~25 MB, zero GPU needed)
+    DownloadStt,
     /// Manage ~/.config/open-skydive/config.toml
     Config {
         #[command(subcommand)]
@@ -120,6 +123,7 @@ impl From<ProviderArg> for BrainProvider {
 
 #[derive(Clone, Copy, ValueEnum)]
 enum VoiceArg {
+    Sherpa,
     Auto,
     Earlybird,
     Hex,
@@ -130,6 +134,7 @@ enum VoiceArg {
 impl From<VoiceArg> for VoiceSource {
     fn from(v: VoiceArg) -> Self {
         match v {
+            VoiceArg::Sherpa => VoiceSource::Sherpa,
             VoiceArg::Auto => VoiceSource::Auto,
             VoiceArg::Earlybird => VoiceSource::Earlybird,
             VoiceArg::Hex => VoiceSource::Hex,
@@ -205,6 +210,14 @@ async fn main() -> Result<()> {
         }
         Commands::Setup => {
             run_setup()?;
+        }
+        Commands::DownloadStt => {
+            let paths = sherpa::ensure_model_downloaded().await?;
+            let _rec = sherpa::build_recognizer(&paths)?;
+            println!(
+                "Sherpa-ONNX local CPU streaming model verified and ready at {}",
+                paths.dir.display()
+            );
         }
         Commands::Config { action } => match action {
             ConfigAction::Init { force } => {

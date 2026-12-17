@@ -112,9 +112,10 @@
           <label>
             <span>Voice Input Source</span>
             <select id="cfg-voice">
-              <option value="directmic">Direct Mic → Gemini Live Audio (fastest cloud VAD)</option>
-              <option value="earlybird">Earlybird-29M (16.8 MB Local CPU Streaming STT — acts mid-sentence!)</option>
-              <option value="hex">Hex Local STT (Parakeet/Whisper on-device)</option>
+              <option value="sherpa">Sherpa-ONNX Embedded Local CPU STT (~25 MB, zero Python/GPU!)</option>
+              <option value="directmic">Direct Mic → Gemini Live Audio (cloud VAD)</option>
+              <option value="earlybird">Earlybird-29M (16.8 MB Local CPU STT via Python)</option>
+              <option value="hex">Hex Local STT (Parakeet/Whisper daemon)</option>
               <option value="auto">Auto (Hex if running, else Direct Mic)</option>
               <option value="disabled">Keyboard Only</option>
             </select>
