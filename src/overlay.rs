@@ -928,7 +928,7 @@ fn render_pill(
     let mut pixmap = Pixmap::new(w as u32, h as u32).ok_or_else(|| anyhow!("Invalid pill size"))?;
     let wf = w as f32;
 
-    // OpenDive "Frosted" capsule: one crisp frosted glass pill (464x52) with layered shadow,
+    // Frosted capsule: one crisp frosted glass pill (464x52) with layered shadow,
     // hairline dark outer edge, bright inner top rim, 4-bar monochrome voice level meter,
     // large readable single-line caption, and circular Stop button.
     let pill_x = 8.0;
@@ -995,7 +995,7 @@ fn render_pill(
         if input_focused { 1.6 } else { 0.8 },
     );
 
-    // 4-bar minimalist voice level meter (OpenDive signature left glyph, drag handle)
+    // 4-bar minimalist voice level meter (left drag handle)
     let meter_cy = pill_y + pill_h / 2.0;
     let amp = if muted { 0.0 } else { mic_level.clamp(0.0, 1.0) };
     let weights = [0.55f32, 1.0, 0.75, 0.42];

@@ -289,7 +289,7 @@ pub async fn run_session(cfg: Config) -> Result<()> {
                         if let Some(ov) = &overlay {
                             ov.send(OverlayCmd::SetTranscriptPreview(combined.clone()));
                         }
-                        // OpenDive-style speculative fast-path: fire obvious local commands mid-sentence!
+                        // Speculative fast-path: fire obvious local commands mid-sentence!
                         if let Some((fp_label, fp_action)) =
                             fastpath.match_speculative(&stable, &app_catalog)
                         {

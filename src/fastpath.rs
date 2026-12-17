@@ -2,7 +2,7 @@ use crate::apps::AppCatalog;
 use crate::brain::DesktopAction;
 use std::collections::HashSet;
 
-/// Ultra-fast (<1 ms) pure-Rust speculative command matcher inspired by OpenDive's fast-path.
+/// Ultra-fast (<1 ms) pure-Rust speculative command matcher.
 /// Fires obvious, reversible desktop commands the *instant* streaming STT (Earlybird-29M or Hex)
 /// commits the words — even while the user is still finishing the rest of their sentence.
 pub struct FastPathRouter {
