@@ -57,11 +57,11 @@ echo "deb [signed-by=/usr/share/keyrings/open-skydive.gpg] https://apt.0x-adnan.
 sudo apt update && sudo apt install open-skydive
 ```
 
-Or download the `.deb` or `.AppImage` directly from [GitHub Releases](https://github.com/0x-adnan/open-skydive/releases/latest).
+Or download the `.deb` or `.AppImage` directly from [GitHub Releases](https://github.com/0xAdnan/open-skydive/releases/latest).
 
 ### Build from source (zero C `-dev` headers needed!)
 ```bash
-git clone https://github.com/0x-adnan/open-skydive.git
+git clone https://github.com/0xAdnan/open-skydive.git
 cd open-skydive
 cargo build --release
 cd desktop && npm install && npm run build:deb

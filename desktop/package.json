@@ -7,7 +7,7 @@
   "license": "MIT",
   "main": "main.cjs",
   "author": "Open Skydive Contributors",
-  "homepage": "https://github.com/adnan/open-skydive",
+  "homepage": "https://github.com/0xAdnan/open-skydive",
   "scripts": {
     "start": "electron --no-sandbox .",
     "stage:bin": "mkdir -p resources/bin/linux-x64 && cp ../target/release/open-skydive resources/bin/linux-x64/open-skydive && chmod 755 resources/bin/linux-x64/open-skydive",

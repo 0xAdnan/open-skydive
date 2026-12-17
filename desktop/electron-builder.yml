@@ -56,6 +56,6 @@ deb:
     - wl-clipboard
 publish:
   provider: github
-  owner: 0x-adnan
+  owner: 0xAdnan
   repo: open-skydive
   releaseType: release

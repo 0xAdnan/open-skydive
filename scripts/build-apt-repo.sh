@@ -5,11 +5,11 @@ set -euo pipefail
 # plus Cloudflare Pages `_redirects` pointing `.deb` downloads to GitHub Releases.
 #
 # Usage:
-#   APT_GPG_KEY_ID=<keyid> GITHUB_REPO=0x-adnan/open-skydive TAG=v0.1.0 ./scripts/build-apt-repo.sh ./desktop/dist ./apt-out
+#   APT_GPG_KEY_ID=<keyid> GITHUB_REPO=0xAdnan/open-skydive TAG=v0.1.0 ./scripts/build-apt-repo.sh ./desktop/dist ./apt-out
 
 DIST_DIR="${1:?Pass dist directory containing .deb files}"
 OUT_DIR="${2:?Pass output directory for apt repo}"
-GITHUB_REPO="${GITHUB_REPO:?Set GITHUB_REPO (e.g. adnan/open-skydive)}"
+GITHUB_REPO="${GITHUB_REPO:?Set GITHUB_REPO (e.g. 0xAdnan/open-skydive)}"
 TAG="${TAG:?Set TAG (e.g. v0.1.0)}"
 
 mkdir -p "$OUT_DIR/dists/stable/main/binary-amd64"

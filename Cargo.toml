@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.89"
 description = "Open-source real-time voice + live-video AI computer-use assistant for Linux, with Hex integration"
 license = "MIT"
-repository = "https://github.com/adnan/open-skydive"
+repository = "https://github.com/0xAdnan/open-skydive"
 keywords = ["linux", "wayland", "ai", "computer-use", "gemini-live"]
 categories = ["command-line-utilities", "gui"]
 
