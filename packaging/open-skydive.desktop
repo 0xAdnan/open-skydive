@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Open Skydive
+Comment=Real-time voice and live-video AI desktop co-pilot for Linux
+Exec=open-skydive run
+Terminal=false
+Categories=Utility;Accessibility;
+StartupNotify=false

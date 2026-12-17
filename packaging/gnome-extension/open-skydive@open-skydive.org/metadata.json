@@ -1,0 +1,8 @@
+{
+  "uuid": "open-skydive@open-skydive.org",
+  "name": "Open Skydive Window Bridge",
+  "description": "Provides exact window listing, focusing, minimizing, and single-window closing over local session D-Bus for Open Skydive.",
+  "shell-version": ["45", "46", "47", "48"],
+  "version": 1,
+  "url": "https://github.com/adnan/open-skydive"
+}

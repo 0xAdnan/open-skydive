@@ -1,0 +1,9 @@
+/target
+Cargo.lock
+*.swp
+.DS_Store
+.env
+desktop/node_modules
+desktop/dist
+desktop/resources
+

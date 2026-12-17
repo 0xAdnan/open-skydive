@@ -1,0 +1,91 @@
+name: Release Linux Desktop (.deb + AppImage + APT repo)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run Rust tests & build release engine
+        run: |
+          cargo test
+          cargo build --release
+
+      - name: Build Electron .deb and AppImage
+        working-directory: desktop
+        run: |
+          npm ci || npm install
+          npm run package
+
+      - name: Publish artifacts to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            desktop/dist/*.deb
+            desktop/dist/*.AppImage
+            target/release/open-skydive
+          generate_release_notes: true
+
+      - name: Upload .deb for APT job
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-deb
+          path: desktop/dist/*.deb
+
+  publish-apt:
+    needs: build-linux
+    if: vars.APT_GPG_KEY_ID != ''
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-deb
+          path: ./dist-debs
+
+      - name: Install dpkg-dev & apt-utils
+        run: sudo apt-get update && sudo apt-get install -y dpkg-dev apt-utils gnupg
+
+      - name: Import APT GPG key
+        env:
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+        run: |
+          printf '%s\n' "$APT_GPG_PRIVATE_KEY" | gpg --batch --import
+
+      - name: Build & sign APT repository
+        env:
+          APT_GPG_KEY_ID: ${{ vars.APT_GPG_KEY_ID }}
+          GITHUB_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          chmod +x scripts/build-apt-repo.sh
+          ./scripts/build-apt-repo.sh ./dist-debs ./apt-out
+
+      - name: Push metadata to `apt` branch (served by Cloudflare Pages / GitHub Pages)
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan apt
+          git rm -rf . >/dev/null 2>&1 || true
+          cp -r apt-out/* .
+          rm -rf apt-out dist-debs
+          git add .
+          git commit -m "apt: publish ${{ github.ref_name }}"
+          git push -f origin apt

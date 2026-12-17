@@ -1,0 +1,61 @@
+# Native Linux packaging: .deb (for apt.0x-adnan.com) + AppImage + GitHub Releases
+appId: org.openskydive.app
+productName: Open Skydive
+copyright: Copyright © 2026 Open Skydive Contributors
+directories:
+  buildResources: build
+  output: dist
+files:
+  - main.cjs
+  - preload.cjs
+  - renderer/**
+  - package.json
+asar: true
+extraResources:
+  - from: resources/bin/${platform}-${arch}
+    to: bin
+    filter: ["open-skydive"]
+  - from: build/icon.png
+    to: icon.png
+  - from: ../LICENSE
+    to: LICENSE
+linux:
+  executableName: open-skydive-app
+  syncDesktopName: true
+  category: Utility
+  icon: build/icons
+  maintainer: Adnan <adnan@0x-adnan.com>
+  synopsis: Real-time voice and live-video AI desktop co-pilot for Linux
+  description: Control your Linux desktop in real time using voice (Hex local STT or direct mic), live desktop video streaming, click-through screen annotations, and custom snap/clap triggers.
+  target:
+    - target: deb
+      arch: [x64]
+    - target: AppImage
+      arch: [x64]
+  artifactName: open-skydive_${version}_${arch}.${ext}
+deb:
+  packageName: open-skydive
+  packageCategory: utils
+  priority: optional
+  depends:
+    - libgtk-3-0
+    - libnotify4
+    - libnss3
+    - libxss1
+    - libxtst6
+    - xdg-utils
+    - libatspi2.0-0
+    - libuuid1
+    - libsecret-1-0
+    - "libasound2t64 | libasound2"
+    - gstreamer1.0-tools
+    - gstreamer1.0-pipewire
+    - gstreamer1.0-plugins-base
+    - gstreamer1.0-plugins-good
+    - pipewire-audio-client-libraries
+    - wl-clipboard
+publish:
+  provider: github
+  owner: 0x-adnan
+  repo: open-skydive
+  releaseType: release
