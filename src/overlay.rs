@@ -20,9 +20,9 @@ use x11rb::wrapper::ConnectionExt as WrapperExt;
 
 const MAX_ANNOTATIONS: usize = 32;
 const MAX_RIPPLES: usize = 16;
-const PILL_WIDTH: u16 = 480;
-const PILL_HEIGHT_NORMAL: u16 = 62;
-const PILL_HEIGHT_CONFIRM: u16 = 122;
+const PILL_WIDTH: u16 = 540;
+const PILL_HEIGHT_NORMAL: u16 = 64;
+const PILL_HEIGHT_CONFIRM: u16 = 124;
 
 #[derive(Debug, Clone)]
 pub enum Annotation {
@@ -96,6 +96,7 @@ pub enum OverlayUiEvent {
     SubmitText(String),
     ToggleMute,
     StopClicked,
+    QuitClicked,
     ClearClicked,
     ConfirmDecision(bool),
     DoubleEscape,
@@ -168,7 +169,8 @@ struct Palette {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HoverTarget {
     None,
-    Stop,
+    Pause,
+    Quit,
     Allow,
     Deny,
 }
@@ -493,14 +495,17 @@ fn run_overlay_loop(
                         HoverTarget::Deny => {
                             let _ = ui_tx.send(OverlayUiEvent::ConfirmDecision(false));
                         }
-                        HoverTarget::Stop => {
-                            let _ = ui_tx.send(OverlayUiEvent::StopClicked);
+                        HoverTarget::Pause => {
+                            let _ = ui_tx.send(OverlayUiEvent::ToggleMute);
+                        }
+                        HoverTarget::Quit => {
+                            let _ = ui_tx.send(OverlayUiEvent::QuitClicked);
                         }
                         HoverTarget::None => {
-                            if e.event_x <= 48 && e.event_y < 62 {
-                                // Drag the frosted capsule by its left 4-bar level meter
+                            if e.event_x <= 60 && e.event_y < 64 {
+                                // Drag the capsule by its left waveform handle
                                 dragging = Some((e.root_x - pill_pos.0, e.root_y - pill_pos.1));
-                            } else if e.event_y < 62 {
+                            } else if e.event_y < 64 {
                                 input_focused = true;
                                 let _ = conn.set_input_focus(
                                     InputFocus::POINTER_ROOT,
@@ -651,7 +656,7 @@ fn run_overlay_loop(
 
 fn hit_test_pill(x: i16, y: i16, has_confirm: bool) -> HoverTarget {
     let w = PILL_WIDTH as i16;
-    if has_confirm && y >= 64 {
+    if has_confirm && y >= 66 {
         if x >= w - 186 && x < w - 98 {
             return HoverTarget::Allow;
         }
@@ -660,9 +665,15 @@ fn hit_test_pill(x: i16, y: i16, has_confirm: bool) -> HoverTarget {
         }
         return HoverTarget::None;
     }
-    // Circular Stop button on right end of frosted capsule
-    if y >= 14 && y <= 48 && x >= w - 50 && x <= w - 14 {
-        return HoverTarget::Stop;
+    if (12..=48).contains(&y) {
+        // Rightmost circular Quit (×) button
+        if x >= w - 45 && x <= w - 11 {
+            return HoverTarget::Quit;
+        }
+        // Circular Pause / Resume (⏸ / ▶) button to the left of Quit
+        if x >= w - 85 && x <= w - 51 {
+            return HoverTarget::Pause;
+        }
     }
     HoverTarget::None
 }
@@ -928,26 +939,36 @@ fn render_pill(
     let mut pixmap = Pixmap::new(w as u32, h as u32).ok_or_else(|| anyhow!("Invalid pill size"))?;
     let wf = w as f32;
 
-    // Frosted capsule: one crisp frosted glass pill (464x52) with layered shadow,
-    // hairline dark outer edge, bright inner top rim, 4-bar monochrome voice level meter,
-    // large readable single-line caption, and circular Stop button.
+    // Sleek dark obsidian-glass floating capsule (524x52) matching Open Skydive's brand aesthetic:
+    // layered ambient shadow, subtle top glass sheen, state-reactive luminous rim,
+    // 5-bar live equalizer on the left, crisp light typography, and working Pause/Resume + Exit buttons.
     let pill_x = 8.0;
     let pill_y = 4.0;
     let pill_w = wf - 16.0;
     let pill_h = 52.0;
     let pill_r = 26.0;
 
-    // Deep soft layered drop shadow
+    // Soft ambient drop shadow
     draw_rounded_rect_fill(
         &mut pixmap,
         pill_x,
-        pill_y + 3.5,
+        pill_y + 4.5,
         pill_w,
         pill_h,
         pill_r,
-        Color::from_rgba8(0, 0, 0, 56),
+        Color::from_rgba8(2, 6, 16, 118),
     );
-    // Frosted light-grey material (never stark white — readable over both light and dark apps)
+    draw_rounded_rect_fill(
+        &mut pixmap,
+        pill_x - 1.0,
+        pill_y + 2.0,
+        pill_w + 2.0,
+        pill_h + 1.0,
+        pill_r + 1.0,
+        Color::from_rgba8(2, 6, 16, 64),
+    );
+
+    // Deep obsidian frosted glass body
     draw_rounded_rect_fill(
         &mut pixmap,
         pill_x,
@@ -955,9 +976,9 @@ fn render_pill(
         pill_w,
         pill_h,
         pill_r,
-        Color::from_rgba8(232, 232, 238, 236),
+        Color::from_rgba8(11, 18, 34, 240),
     );
-    // Subtle top specular sheen
+    // Subtle top specular glass sheen
     draw_rounded_rect_fill(
         &mut pixmap,
         pill_x + 2.0,
@@ -965,24 +986,23 @@ fn render_pill(
         pill_w - 4.0,
         pill_h * 0.44,
         pill_r - 2.0,
-        Color::from_rgba8(255, 255, 255, 62),
+        Color::from_rgba8(255, 255, 255, 16),
     );
-    // Crisp white inner rim
-    draw_rounded_rect_stroke(
-        &mut pixmap,
-        pill_x + 1.0,
-        pill_y + 1.0,
-        pill_w - 2.0,
-        pill_h - 2.0,
-        pill_r - 1.0,
-        Color::from_rgba8(255, 255, 255, 165),
-        1.0,
-    );
-    // Hairline outer edge (Apple-blue #0a7aff when typing/focused)
-    let edge_color = if input_focused {
-        Color::from_rgba8(10, 122, 255, 210)
+
+    // State-reactive outer luminous rim
+    let pulse = (elapsed_s * 2.8).sin() * 0.5 + 0.5;
+    let (rim_color, rim_w) = if input_focused {
+        (Color::from_rgba8(56, 189, 248, 235), 1.8)
+    } else if muted || mood == HudMood::Paused {
+        (Color::from_rgba8(245, 158, 11, 175), 1.3)
+    } else if mood == HudMood::Confirm {
+        (Color::from_rgba8(249, 115, 22, 225), 1.6)
+    } else if mood == HudMood::Acting {
+        let a = (150.0 + pulse * 95.0) as u8;
+        (Color::from_rgba8(129, 140, 248, a), 1.6)
     } else {
-        Color::from_rgba8(0, 0, 0, 72)
+        let a = (95.0 + pulse * 55.0) as u8;
+        (Color::from_rgba8(56, 189, 248, a), 1.2)
     };
     draw_rounded_rect_stroke(
         &mut pixmap,
@@ -991,96 +1011,182 @@ fn render_pill(
         pill_w,
         pill_h,
         pill_r,
-        edge_color,
-        if input_focused { 1.6 } else { 0.8 },
+        rim_color,
+        rim_w,
     );
 
-    // 4-bar minimalist voice level meter (left drag handle)
+    // 5-bar smooth animated voice equalizer (left drag handle)
     let meter_cy = pill_y + pill_h / 2.0;
     let amp = if muted { 0.0 } else { mic_level.clamp(0.0, 1.0) };
-    let weights = [0.55f32, 1.0, 0.75, 0.42];
+    let weights = [0.48f32, 0.85, 1.0, 0.78, 0.45];
     let meter_color = if input_focused {
-        Color::from_rgba8(0, 98, 224, 240)
+        Color::from_rgba8(56, 189, 248, 245)
+    } else if muted || mood == HudMood::Paused {
+        Color::from_rgba8(245, 158, 11, 165)
     } else if mood == HudMood::Confirm {
-        Color::from_rgba8(232, 89, 12, 240)
-    } else if mood == HudMood::Paused {
-        Color::from_rgba8(0, 0, 0, 115)
+        Color::from_rgba8(249, 115, 22, 240)
+    } else if mood == HudMood::Acting {
+        Color::from_rgba8(129, 140, 248, 250)
     } else {
-        Color::from_rgba8(0, 0, 0, 228)
+        Color::from_rgba8(56, 189, 248, 240)
     };
     for (i, &k) in weights.iter().enumerate() {
-        let bx = pill_x + 18.0 + (i as f32) * 5.2;
+        let bx = pill_x + 18.0 + (i as f32) * 5.6;
         let bh = if input_focused {
-            if i == 1 { 18.0 } else { 0.0 }
+            if i == 2 { 16.0 } else { 4.0 }
+        } else if muted || mood == HudMood::Paused {
+            4.0
         } else if mood == HudMood::Acting {
-            let wave = ((elapsed_s * 6.0 - (i as f32) * 0.75).sin() * 0.5 + 0.5).max(0.15);
-            5.0 + wave * 14.0
+            let wave = ((elapsed_s * 7.0 - (i as f32) * 0.7).sin() * 0.5 + 0.5).max(0.18);
+            5.0 + wave * 15.0
         } else if amp > 0.03 {
-            4.5 + amp * k * 16.5
+            4.5 + amp * k * 18.0
         } else {
-            let idle = (elapsed_s * 2.4 - (i as f32) * 0.8).sin() * 0.5 + 0.5;
-            4.5 + idle * 5.5
+            let idle = (elapsed_s * 2.4 - (i as f32) * 0.65).sin() * 0.5 + 0.5;
+            4.5 + idle * 5.0
         };
-        if bh > 0.5 {
-            draw_rounded_rect_fill(
-                &mut pixmap,
-                bx,
-                meter_cy - bh / 2.0,
-                3.0,
-                bh,
-                1.5,
-                meter_color,
-            );
-        }
+        draw_rounded_rect_fill(
+            &mut pixmap,
+            bx,
+            meter_cy - bh / 2.0,
+            3.2,
+            bh,
+            1.6,
+            meter_color,
+        );
     }
 
-    // Large, clear single-line caption or typed command
+    // Crisp light single-line status / live transcript / typed prompt
     let blink_caret = if input_focused && ((elapsed_s * 2.0) as u32).is_multiple_of(2) {
         "|"
     } else {
         ""
     };
-    let display_str = if input_focused || !input_text.is_empty() {
-        format!("{input_text}{blink_caret}")
-    } else if muted {
-        format!("Muted · {status_text}")
+    let (display_str, text_color) = if input_focused || !input_text.is_empty() {
+        (
+            format!("{input_text}{blink_caret}"),
+            Color::from_rgba8(248, 250, 252, 255),
+        )
+    } else if muted || mood == HudMood::Paused {
+        (
+            "Paused — click ▶ to resume".to_string(),
+            Color::from_rgba8(253, 230, 138, 235),
+        )
     } else {
-        status_text.to_string()
+        (
+            status_text.to_string(),
+            Color::from_rgba8(241, 245, 249, 245),
+        )
     };
     if let Some(f) = font {
         draw_text(
             &mut pixmap,
             f,
-            &truncate_chars(&display_str, 40),
-            16.5,
-            pill_x + 48.0,
-            pill_y + 18.0,
-            Color::from_rgba8(0, 0, 0, 235),
+            &truncate_chars(&display_str, 42),
+            15.5,
+            pill_x + 56.0,
+            pill_y + 18.5,
+            text_color,
         );
     }
 
-    // Circular Stop button on right end
-    let stop_cx = pill_x + pill_w - 26.0;
-    let stop_cy = pill_y + pill_h / 2.0;
-    let stop_bg = if hover == HoverTarget::Stop {
-        Color::from_rgba8(220, 38, 38, 245)
-    } else {
-        Color::from_rgba8(0, 0, 0, 224)
-    };
-    draw_circle_fill(&mut pixmap, stop_cx, stop_cy, 15.0, stop_bg);
+    // Subtle vertical divider before action buttons
     draw_rounded_rect_fill(
         &mut pixmap,
-        stop_cx - 4.8,
-        stop_cy - 4.8,
-        9.6,
-        9.6,
-        2.3,
-        Color::from_rgba8(255, 255, 255, 255),
+        wf - 94.0,
+        pill_y + 14.0,
+        1.0,
+        pill_h - 28.0,
+        0.5,
+        Color::from_rgba8(255, 255, 255, 26),
     );
 
-    // Optional confirmation card directly below when safety confirm is turned on
+    // 1. Circular Pause / Resume button (⏸ when active, ▶ when paused)
+    let pause_cx = wf - 68.0;
+    let pause_cy = pill_y + pill_h / 2.0;
+    let pause_bg = if muted || mood == HudMood::Paused {
+        if hover == HoverTarget::Pause {
+            Color::from_rgba8(16, 185, 129, 245)
+        } else {
+            Color::from_rgba8(245, 158, 11, 225)
+        }
+    } else if hover == HoverTarget::Pause {
+        Color::from_rgba8(56, 189, 248, 72)
+    } else {
+        Color::from_rgba8(255, 255, 255, 18)
+    };
+    draw_circle_fill(&mut pixmap, pause_cx, pause_cy, 15.0, pause_bg);
+    if muted || mood == HudMood::Paused {
+        // Play triangle ▶
+        let mut pb = PathBuilder::new();
+        pb.move_to(pause_cx - 3.5, pause_cy - 5.5);
+        pb.line_to(pause_cx + 6.0, pause_cy);
+        pb.line_to(pause_cx - 3.5, pause_cy + 5.5);
+        pb.close();
+        if let Some(path) = pb.finish() {
+            let mut paint = Paint::default();
+            paint.set_color(Color::from_rgba8(255, 255, 255, 255));
+            paint.anti_alias = true;
+            pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+        }
+    } else {
+        // Pause bars ⏸
+        draw_rounded_rect_fill(
+            &mut pixmap,
+            pause_cx - 4.5,
+            pause_cy - 5.5,
+            3.2,
+            11.0,
+            1.4,
+            Color::from_rgba8(241, 245, 249, 245),
+        );
+        draw_rounded_rect_fill(
+            &mut pixmap,
+            pause_cx + 1.3,
+            pause_cy - 5.5,
+            3.2,
+            11.0,
+            1.4,
+            Color::from_rgba8(241, 245, 249, 245),
+        );
+    }
+
+    // 2. Circular Quit / Exit button (×) — cleanly shuts down the app
+    let quit_cx = wf - 28.0;
+    let quit_cy = pill_y + pill_h / 2.0;
+    let quit_bg = if hover == HoverTarget::Quit {
+        Color::from_rgba8(239, 68, 68, 245)
+    } else {
+        Color::from_rgba8(255, 255, 255, 18)
+    };
+    draw_circle_fill(&mut pixmap, quit_cx, quit_cy, 15.0, quit_bg);
+    let x_color = if hover == HoverTarget::Quit {
+        Color::from_rgba8(255, 255, 255, 255)
+    } else {
+        Color::from_rgba8(226, 232, 240, 230)
+    };
+    let mut xstroke = Stroke::default();
+    xstroke.width = 2.1;
+    xstroke.line_cap = LineCap::Round;
+    let mut xpaint = Paint::default();
+    xpaint.set_color(x_color);
+    xpaint.anti_alias = true;
+    let mut pb1 = PathBuilder::new();
+    pb1.move_to(quit_cx - 4.6, quit_cy - 4.6);
+    pb1.line_to(quit_cx + 4.6, quit_cy + 4.6);
+    if let Some(p) = pb1.finish() {
+        pixmap.stroke_path(&p, &xpaint, &xstroke, Transform::identity(), None);
+    }
+    let mut pb2 = PathBuilder::new();
+    pb2.move_to(quit_cx + 4.6, quit_cy - 4.6);
+    pb2.line_to(quit_cx - 4.6, quit_cy + 4.6);
+    if let Some(p) = pb2.finish() {
+        pixmap.stroke_path(&p, &xpaint, &xstroke, Transform::identity(), None);
+    }
+
+    // Optional dark-glass confirmation card directly below when safety confirm is turned on
     if let Some(prompt) = confirm_prompt {
-        let cy_bar = 64.0;
+        let cy_bar = 66.0;
         draw_rounded_rect_fill(
             &mut pixmap,
             pill_x,
@@ -1088,7 +1194,7 @@ fn render_pill(
             pill_w,
             48.0,
             18.0,
-            Color::from_rgba8(232, 232, 238, 242),
+            Color::from_rgba8(11, 18, 34, 244),
         );
         draw_rounded_rect_stroke(
             &mut pixmap,
@@ -1097,29 +1203,29 @@ fn render_pill(
             pill_w,
             48.0,
             18.0,
-            Color::from_rgba8(0, 0, 0, 75),
-            1.0,
+            Color::from_rgba8(249, 115, 22, 190),
+            1.2,
         );
         if let Some(f) = font {
             draw_text(
                 &mut pixmap,
                 f,
-                &truncate_chars(prompt, 34),
+                &truncate_chars(prompt, 40),
                 13.5,
                 pill_x + 16.0,
                 cy_bar + 17.0,
-                Color::from_rgba8(0, 0, 0, 235),
+                Color::from_rgba8(248, 250, 252, 245),
             );
         }
         let allow_bg = if hover == HoverTarget::Allow {
-            Color::from_rgba8(10, 108, 240, 250)
+            Color::from_rgba8(14, 165, 233, 255)
         } else {
-            Color::from_rgba8(10, 122, 255, 240)
+            Color::from_rgba8(56, 189, 248, 235)
         };
         let deny_bg = if hover == HoverTarget::Deny {
-            Color::from_rgba8(0, 0, 0, 56)
+            Color::from_rgba8(255, 255, 255, 42)
         } else {
-            Color::from_rgba8(0, 0, 0, 32)
+            Color::from_rgba8(255, 255, 255, 20)
         };
         draw_button(
             &mut pixmap,
@@ -1130,7 +1236,7 @@ fn render_pill(
             15.0,
             allow_bg,
             "Allow",
-            Color::from_rgba8(255, 255, 255, 255),
+            Color::from_rgba8(11, 18, 34, 255),
             font,
         );
         draw_button(
@@ -1142,7 +1248,7 @@ fn render_pill(
             15.0,
             deny_bg,
             "Cancel",
-            Color::from_rgba8(0, 0, 0, 225),
+            Color::from_rgba8(241, 245, 249, 235),
             font,
         );
     }
@@ -1582,4 +1688,19 @@ fn x11_keycode_to_ascii(code: u8, shift: bool) -> Option<char> {
         _ => return None,
     };
     Some(if shift { hi } else { lo })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pill_hit_test_distinguishes_pause_quit_and_confirm_buttons() {
+        let w = PILL_WIDTH as i16;
+        assert_eq!(hit_test_pill(w - 28, 30, false), HoverTarget::Quit);
+        assert_eq!(hit_test_pill(w - 68, 30, false), HoverTarget::Pause);
+        assert_eq!(hit_test_pill(200, 30, false), HoverTarget::None);
+        assert_eq!(hit_test_pill(w - 140, 80, true), HoverTarget::Allow);
+        assert_eq!(hit_test_pill(w - 50, 80, true), HoverTarget::Deny);
+    }
 }

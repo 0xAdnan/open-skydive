@@ -360,7 +360,8 @@ async fn run_overlay_demo(seconds: u64) -> Result<()> {
             _ = &mut sigint => break,
             ev = ui_rx.recv() => {
                 match ev {
-                    Some(OverlayUiEvent::StopClicked)
+                    Some(OverlayUiEvent::QuitClicked)
+                    | Some(OverlayUiEvent::StopClicked)
                     | Some(OverlayUiEvent::DoubleEscape)
                     | Some(OverlayUiEvent::Closed)
                     | None => break,

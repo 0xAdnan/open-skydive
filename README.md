@@ -170,8 +170,9 @@ npm run dev        # or `npm run build:deb` for a .deb installer
 ## Controls
 
 - **Click top capsule** — Type a command directly (`Enter` submits)
-- **Drag left meter** — Move the frosted capsule anywhere
-- **Click `■` or press `Esc` twice** — Stop immediately
+- **Drag left equalizer** — Move the dark-glass capsule anywhere
+- **Click `⏸` / `▶`** — Pause or resume voice listening & screen capture
+- **Click `×` or press `Esc` twice** — Quit cleanly immediately
 - **Move your mouse** — Automatically yields pointer control back to you
 
 ---

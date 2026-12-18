@@ -515,35 +515,50 @@ pub async fn run_session(cfg: Config) -> Result<()> {
                         }
                     }
                     OverlayUiEvent::ToggleMute => {
-                        let now_muted = voice_ctrl.toggle_mute();
+                        let now_paused = voice_ctrl.toggle_mute();
+                        capture_ctrl.set_paused(now_paused);
+                        if now_paused {
+                            acting = false;
+                            safety.clear_synthetic_cursor();
+                            info!("Session paused by user (mic & capture muted)");
+                        } else {
+                            capture_ctrl.force_next_frame();
+                            info!("Session resumed by user");
+                        }
                         if let Some(ov) = &overlay {
-                            ov.send(OverlayCmd::SetMuted(now_muted));
+                            ov.send(OverlayCmd::SetMuted(now_paused));
+                            if now_paused {
+                                ov.clear_annotations();
+                                ov.set_status(HudMood::Paused, "Paused — click ▶ to resume");
+                            } else {
+                                ov.set_status(HudMood::Listening, "Listening — ready");
+                            }
                         }
                     }
                     OverlayUiEvent::ClearClicked => {
                         info!("Cleared screen annotations");
                     }
-                    OverlayUiEvent::StopClicked | OverlayUiEvent::DoubleEscape => {
-                        info!("Emergency stop triggered by user");
+                    OverlayUiEvent::QuitClicked | OverlayUiEvent::DoubleEscape => {
+                        info!("Quit requested by user — shutting down cleanly");
                         acting = false;
                         safety.clear_synthetic_cursor();
-                        if let Some(pending) = pending_confirm.take() {
-                            if !pending.is_budget_pause {
-                                let name = action_tool_name(&pending.action).to_string();
-                                let _ = brain.send_tool_response(
-                                    pending.call_id,
-                                    name,
-                                    json!({ "ok": false, "cancelled_by_user": true }),
-                                ).await;
-                            }
+                        if let Some(ov) = &overlay {
+                            ov.clear_annotations();
                         }
-                        capture_ctrl.set_paused(false);
+                        break;
+                    }
+                    OverlayUiEvent::StopClicked => {
+                        info!("Stop triggered by user — pausing session");
+                        acting = false;
+                        safety.clear_synthetic_cursor();
+                        voice_ctrl.set_muted(true);
+                        capture_ctrl.set_paused(true);
                         if let Some(ov) = &overlay {
                             ov.send(OverlayCmd::HideConfirm);
+                            ov.send(OverlayCmd::SetMuted(true));
                             ov.clear_annotations();
-                            ov.set_status(HudMood::Paused, "Stopped — speak or type to resume");
+                            ov.set_status(HudMood::Paused, "Paused — click ▶ to resume");
                         }
-                        let _ = brain.send_user_turn("STOP immediately. Cancel the current task and wait for my next instruction.".to_string()).await;
                     }
                     OverlayUiEvent::ConfirmDecision(approved) => {
                         handle_confirm_decision(
