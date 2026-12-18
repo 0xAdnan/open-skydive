@@ -305,16 +305,21 @@ impl TriggerStore {
             AcousticGesture::DoubleSnap => TriggerKind::DoubleSnap,
             AcousticGesture::Clap => TriggerKind::Clap,
         };
-        // If user snaps once when they only configured clap (or vice versa), prefer exact match first
+        // Prefer exact match first; fall back across snap/clap if only one acoustic kind is configured
+        // (built-in laptop mics often roll off >4kHz, making snaps look clap-like or vice versa).
         self.rules
             .iter()
             .find(|r| r.kind == want)
             .cloned()
-            .or_else(|| {
-                if gesture == AcousticGesture::DoubleSnap {
+            .or_else(|| match gesture {
+                AcousticGesture::DoubleSnap => {
                     self.rules.iter().find(|r| r.kind == TriggerKind::Snap).cloned()
-                } else {
-                    None
+                }
+                AcousticGesture::Clap => {
+                    self.rules.iter().find(|r| r.kind == TriggerKind::Snap).cloned()
+                }
+                AcousticGesture::Snap => {
+                    self.rules.iter().find(|r| r.kind == TriggerKind::Clap).cloned()
                 }
             })
     }
@@ -324,6 +329,8 @@ impl TriggerStore {
         // Don't fire a phrase rule while the user is actively setting or deleting a trigger
         if lower.contains("when i say")
             || lower.contains("when i snap")
+            || lower.contains("whenever i ")
+            || lower.contains("every time i ")
             || lower.contains("remove trigger")
             || lower.contains("delete trigger")
         {
@@ -386,13 +393,32 @@ pub fn build_trigger_action(action_kind: &str, target: &str) -> Result<DesktopAc
         "close_app" => Ok(DesktopAction::CloseApp { app: t }),
         "open_url" => Ok(DesktopAction::OpenUrl { url: t }),
         "open_folder" => Ok(DesktopAction::OpenFolder { path: t }),
+        "open_file" => Ok(DesktopAction::OpenFile { path: t }),
+        "volume_change" => {
+            let delta = t
+                .trim_end_matches('%')
+                .parse::<i32>()
+                .unwrap_or_else(|_| if t.to_lowercase().contains("down") { -10 } else { 10 })
+                .clamp(-50, 50);
+            Ok(DesktopAction::VolumeChange {
+                delta_percent: delta,
+            })
+        }
+        "volume_mute" | "mute" => {
+            let lower = t.to_lowercase();
+            let mute = !matches!(lower.as_str(), "false" | "0" | "unmute" | "off");
+            Ok(DesktopAction::VolumeMute { mute })
+        }
         "type_text" => Ok(DesktopAction::TypeText {
             text: t,
+            x: None,
+            y: None,
+            clear_first: false,
             press_enter: false,
             sensitive: false,
         }),
         other => Err(anyhow!(
-            "Unsupported trigger action_kind '{other}' (use press_key, launch_app, close_app, open_url, open_folder, or type_text)"
+            "Unsupported trigger action_kind '{other}' (use press_key, launch_app, close_app, open_url, open_folder, open_file, volume_change, volume_mute, or type_text)"
         )),
     }
 }

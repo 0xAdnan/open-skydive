@@ -1,3 +1,4 @@
+mod a11y;
 mod apps;
 mod brain;
 mod capture;
@@ -10,6 +11,7 @@ mod portal;
 mod safety;
 mod sherpa;
 mod triggers;
+mod whisper;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
@@ -48,6 +50,9 @@ enum Commands {
         /// Voice input source
         #[arg(long, value_enum)]
         voice: Option<VoiceArg>,
+        /// Override Whisper.cpp HTTP `/inference` URL (used with `--voice whisper`)
+        #[arg(long)]
+        whisper_url: Option<String>,
         /// Disable the floating top-center HUD pill and transparent overlay canvas
         #[arg(long)]
         no_overlay: bool,
@@ -123,6 +128,7 @@ impl From<ProviderArg> for BrainProvider {
 
 #[derive(Clone, Copy, ValueEnum)]
 enum VoiceArg {
+    Whisper,
     Sherpa,
     Auto,
     Earlybird,
@@ -134,6 +140,7 @@ enum VoiceArg {
 impl From<VoiceArg> for VoiceSource {
     fn from(v: VoiceArg) -> Self {
         match v {
+            VoiceArg::Whisper => VoiceSource::Whisper,
             VoiceArg::Sherpa => VoiceSource::Sherpa,
             VoiceArg::Auto => VoiceSource::Auto,
             VoiceArg::Earlybird => VoiceSource::Earlybird,
@@ -161,6 +168,7 @@ async fn main() -> Result<()> {
             base_url,
             speed,
             voice,
+            whisper_url,
             no_overlay,
             speak,
         } => {
@@ -182,6 +190,9 @@ async fn main() -> Result<()> {
             }
             if let Some(v) = voice {
                 cfg.voice_source = v.into();
+            }
+            if let Some(wu) = whisper_url {
+                cfg.whisper_url = wu;
             }
             if no_overlay {
                 cfg.overlay.enabled = false;

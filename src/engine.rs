@@ -46,6 +46,10 @@ impl BrainHandle {
         }
     }
 
+    fn supports_realtime_text(&self) -> bool {
+        matches!(self, Self::Gemini(_))
+    }
+
     async fn send_realtime_text(&self, text: String) -> Result<()> {
         match self {
             Self::Gemini(g) => g.send_realtime_text(text).await,
@@ -161,9 +165,9 @@ pub async fn run_session(cfg: Config) -> Result<()> {
         (None, None)
     };
 
-    // 5. Start voice pipeline (Hex /streams local STT if running, else direct PipeWire mic -> Gemini Live)
+    // 5. Start voice pipeline (Whisper GPU, Sherpa CPU, Hex /streams, or Direct PipeWire mic)
     let voice_ctrl = VoiceControl::new(false);
-    let mut voice_rx = match spawn_voice_pipeline(cfg.voice_source, voice_ctrl.clone()).await {
+    let mut voice_rx = match spawn_voice_pipeline(cfg.voice_source, &cfg.whisper_url, voice_ctrl.clone()).await {
         Ok(rx) => Some(rx),
         Err(err) => {
             warn!("Voice pipeline unavailable ({err}); continuing with keyboard input");
@@ -194,6 +198,7 @@ pub async fn run_session(cfg: Config) -> Result<()> {
     let mut acting = false;
     let mut last_hex_stable = String::new();
     let mut heard_buf = String::new();
+    let mut turn_reply_buf = String::new();
     let mut last_agent_action_at = Instant::now() - Duration::from_secs(60);
     let mut last_audio_reply_at = Instant::now() - Duration::from_secs(60);
     let mut recent_actions: HashMap<String, Instant> = HashMap::new();
@@ -308,8 +313,12 @@ pub async fn run_session(cfg: Config) -> Result<()> {
                             )
                             .await;
                         }
-                        // Stream newly committed stable words into Gemini Live as well
-                        if stable.len() > last_hex_stable.len() && stable.starts_with(&last_hex_stable) {
+                        // Stream newly committed stable words into Gemini Live (only for realtime streaming brains;
+                        // local HTTP brains receive the complete utterance on Segment/Final).
+                        if brain.supports_realtime_text()
+                            && stable.len() > last_hex_stable.len()
+                            && stable.starts_with(&last_hex_stable)
+                        {
                             let delta = stable[last_hex_stable.len()..].trim().to_string();
                             if !delta.is_empty() {
                                 capture_ctrl.force_next_frame();
@@ -324,13 +333,48 @@ pub async fn run_session(cfg: Config) -> Result<()> {
                             println!("[Voice] {clean}");
                             safety.reset_turn_counter();
                             capture_ctrl.force_next_frame();
-                            // If a pure fast-path command wasn't already fired mid-sentence, check once more
+
+                            // 1. Check custom on-the-fly spoken phrase triggers locally (<10 ms)
+                            if let Some(rule) = triggers.match_phrase(clean) {
+                                println!("[Phrase Trigger FIRED] {}", rule.label);
+                                if let Some(ov) = &overlay {
+                                    ov.set_status(HudMood::Acting, format!("Trigger → {}", rule.label));
+                                }
+                                match execute_action(
+                                    &mut portal,
+                                    &app_catalog,
+                                    &mut triggers,
+                                    &mut safety,
+                                    overlay.as_ref(),
+                                    &capture_ctrl,
+                                    &rule.action,
+                                )
+                                .await
+                                {
+                                    Ok(detail) => {
+                                        println!("[Trigger OK] {detail}");
+                                        if let Some(ov) = &overlay {
+                                            ov.set_status(HudMood::Listening, format!("Trigger: {}", rule.label));
+                                        }
+                                    }
+                                    Err(err) => println!(
+                                        "[Trigger ERR] {}",
+                                        redact_secrets(&err.to_string())
+                                    ),
+                                }
+                                fastpath.reset_utterance();
+                                last_hex_stable.clear();
+                                continue;
+                            }
+
+                            // 2. Speculative fast-path: fire instant local commands (<20 ms)
+                            let mut handled_by_fastpath = false;
                             if let Some((fp_label, fp_action)) =
                                 fastpath.match_speculative(clean, &app_catalog)
                             {
                                 println!("[FastPath] {fp_label}");
                                 if let Some(ov) = &overlay {
-                                    ov.set_status(HudMood::Acting, fp_label);
+                                    ov.set_status(HudMood::Acting, fp_label.clone());
                                 }
                                 let _ = execute_action(
                                     &mut portal,
@@ -342,15 +386,39 @@ pub async fn run_session(cfg: Config) -> Result<()> {
                                     &fp_action,
                                 )
                                 .await;
+                                let lower_clean = clean.to_lowercase();
+                                let is_compound = lower_clean.contains(" and ")
+                                    || lower_clean.contains(" then ")
+                                    || lower_clean.contains(" to ")
+                                    || lower_clean.contains(" search ")
+                                    || lower_clean.contains(" play ")
+                                    || lower_clean.contains(" when i ");
+                                if !is_compound {
+                                    handled_by_fastpath = true;
+                                    if let Some(ov) = &overlay {
+                                        ov.set_status(HudMood::Listening, fp_label);
+                                    }
+                                }
                             }
                             fastpath.reset_utterance();
-                            let to_send = if !last_hex_stable.is_empty() && clean.starts_with(&last_hex_stable) {
+                            if handled_by_fastpath {
+                                last_hex_stable.clear();
+                                continue;
+                            }
+                            let to_send = if brain.supports_realtime_text()
+                                && !last_hex_stable.is_empty()
+                                && clean.starts_with(&last_hex_stable)
+                            {
                                 clean[last_hex_stable.len()..].trim().to_string()
                             } else {
                                 clean.to_string()
                             };
                             last_hex_stable.clear();
                             if !to_send.is_empty() {
+                                turn_reply_buf.clear();
+                                if let Some(ov) = &overlay {
+                                    ov.set_status(HudMood::Acting, format!("Thinking: {to_send}"));
+                                }
                                 let _ = brain.send_user_turn(to_send).await;
                             }
                         }
@@ -459,6 +527,11 @@ pub async fn run_session(cfg: Config) -> Result<()> {
                             ov.send(OverlayCmd::SetMicLevel(lvl));
                         }
                     }
+                    VoiceEvent::StatusHint(hint) => {
+                        if let Some(ov) = &overlay {
+                            ov.send(OverlayCmd::SetTranscriptPreview(hint));
+                        }
+                    }
                 }
             }
 
@@ -512,8 +585,15 @@ pub async fn run_session(cfg: Config) -> Result<()> {
                         }
                         print!("{text}");
                         let _ = std::io::Write::flush(&mut std::io::stdout());
+                        if !turn_reply_buf.is_empty() && !text.starts_with(' ') {
+                            turn_reply_buf.push(' ');
+                        }
+                        turn_reply_buf.push_str(text.trim());
                         if let Some(ov) = &overlay {
-                            ov.set_status(if acting { HudMood::Acting } else { HudMood::Listening }, text.trim());
+                            ov.set_status(
+                                if acting { HudMood::Acting } else { HudMood::Listening },
+                                turn_reply_buf.trim(),
+                            );
                         }
                     }
                     BrainEvent::AudioPcm24k(pcm) => {
@@ -524,6 +604,7 @@ pub async fn run_session(cfg: Config) -> Result<()> {
                     }
                     BrainEvent::Interrupted => {
                         acting = false;
+                        turn_reply_buf.clear();
                         safety.clear_synthetic_cursor();
                         if let Some(ov) = &overlay {
                             ov.set_status(HudMood::Listening, "Interrupted — listening");
@@ -536,9 +617,15 @@ pub async fn run_session(cfg: Config) -> Result<()> {
                         safety.reset_turn_counter();
                         if let Some(ov) = &overlay {
                             if pending_confirm.is_none() {
-                                ov.set_status(HudMood::Listening, "Ready");
+                                let final_status = turn_reply_buf.trim();
+                                if final_status.is_empty() {
+                                    ov.set_status(HudMood::Listening, "Ready");
+                                } else {
+                                    ov.set_status(HudMood::Listening, final_status);
+                                }
                             }
                         }
+                        turn_reply_buf.clear();
                     }
                     BrainEvent::GoAway { reason } => {
                         warn!("Gemini Live GoAway received ({reason}) — session nearing 10m connection window");
@@ -604,7 +691,6 @@ pub async fn run_session(cfg: Config) -> Result<()> {
                                 }
 
                                 acting = true;
-                                last_agent_action_at = Instant::now();
                                 println!("\n[Action] {label}");
                                 if let Some(ov) = &overlay {
                                     ov.set_status(HudMood::Acting, label.clone());
@@ -618,6 +704,7 @@ pub async fn run_session(cfg: Config) -> Result<()> {
                                     &capture_ctrl,
                                     &action,
                                 ).await;
+                                last_agent_action_at = Instant::now();
                                 let payload = match res {
                                     Ok(msg) => {
                                         println!("[Action OK] {msg}");
@@ -650,6 +737,10 @@ pub async fn run_session(cfg: Config) -> Result<()> {
                             println!("[You] {clean}");
                             safety.reset_turn_counter();
                             capture_ctrl.force_next_frame();
+                            turn_reply_buf.clear();
+                            if let Some(ov) = &overlay {
+                                ov.set_status(HudMood::Acting, format!("Thinking: {clean}"));
+                            }
                             let _ = brain.send_user_turn(clean).await;
                         }
                     }
@@ -701,7 +792,7 @@ pub async fn run_session(cfg: Config) -> Result<()> {
                     }
                     OverlayUiEvent::PointerMoved { x, y } => {
                         // Human priority: if user physically moves mouse shortly after agent moved it, yield!
-                        if acting && last_agent_action_at.elapsed() > Duration::from_millis(120) {
+                        if acting && last_agent_action_at.elapsed() > Duration::from_millis(250) {
                             if safety.check_human_takeover(x as f64, y as f64) {
                                 info!(x, y, "Human pointer movement detected — yielding control");
                                 acting = false;
@@ -869,7 +960,8 @@ async fn execute_action(
             }
             safety.record_synthetic_cursor(px, py);
             capture_ctrl.force_next_frame();
-            Ok(format!("clicked {description} at ({px:.0}, {py:.0})"))
+            let verb = if *double { "double-clicked" } else { "clicked" };
+            Ok(format!("{verb} {description} at ({px:.0}, {py:.0})"))
         }
         DesktopAction::MoveMouse { x, y } => {
             let (px, py) = portal.move_mouse_norm(NormPoint { x: *x, y: *y }).await?;
@@ -910,8 +1002,29 @@ async fn execute_action(
             Ok(format!("scrolled dx={delta_x} dy={delta_y}"))
         }
         DesktopAction::TypeText {
-            text, press_enter, ..
+            text,
+            x,
+            y,
+            clear_first,
+            press_enter,
+            ..
         } => {
+            if let (Some(tx), Some(ty)) = (x, y) {
+                let (px, py) = portal
+                    .click_norm(NormPoint { x: *tx, y: *ty }, crate::brain::MouseButton::Left, false)
+                    .await?;
+                if let Some(ov) = overlay {
+                    ov.emit_click_ripple(*tx as f32, *ty as f32, false);
+                }
+                safety.record_synthetic_cursor(px, py);
+                tokio::time::sleep(Duration::from_millis(60)).await;
+            }
+            if *clear_first {
+                portal.press_key_combo("ctrl+a").await?;
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                portal.press_key_combo("BackSpace").await?;
+                tokio::time::sleep(Duration::from_millis(30)).await;
+            }
             let clean = sanitize_typed_text(text);
             portal.type_text(&clean, *press_enter).await?;
             capture_ctrl.force_next_frame();
@@ -1014,6 +1127,18 @@ async fn execute_action(
             capture_ctrl.force_next_frame();
             Ok(format!("opened folder {opened}"))
         }
+        DesktopAction::OpenFile { path } => {
+            let opened = open_linux_file(path)?;
+            tokio::time::sleep(Duration::from_millis(350)).await;
+            capture_ctrl.force_next_frame();
+            Ok(format!("opened file {opened}"))
+        }
+        DesktopAction::ShowDesktop => {
+            portal.press_key_combo("super+d").await?;
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            capture_ctrl.force_next_frame();
+            Ok("showing desktop".to_string())
+        }
         DesktopAction::VolumeChange { delta_percent } => {
             adjust_linux_volume(*delta_percent)?;
             Ok(format!("adjusted volume by {delta_percent}%"))
@@ -1064,10 +1189,17 @@ async fn execute_action(
                 .clone()
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| bound_action.short_label());
+            let next_num = triggers
+                .list()
+                .iter()
+                .filter_map(|r| r.id.rsplit('_').next()?.parse::<usize>().ok())
+                .max()
+                .unwrap_or(0)
+                + 1;
             let id = format!(
                 "{}_{}",
                 trigger_type.trim().to_lowercase(),
-                triggers.list().len() + 1
+                next_num
             );
             let rule = TriggerRule {
                 id: id.clone(),
@@ -1247,6 +1379,7 @@ fn action_dedup_key(action: &DesktopAction) -> Option<String> {
         DesktopAction::CloseApp { app } => Some(format!("close_app:{}", app.trim().to_lowercase())),
         DesktopAction::OpenUrl { url } => Some(format!("open_url:{}", url.trim())),
         DesktopAction::OpenFolder { path } => Some(format!("open_folder:{}", path.trim().to_lowercase())),
+        DesktopAction::OpenFile { path } => Some(format!("open_file:{}", path.trim().to_lowercase())),
         DesktopAction::CloseWindow { window_id } => Some(format!("close_win:{window_id}")),
         _ => None,
     }
@@ -1343,6 +1476,56 @@ fn open_linux_folder(raw: &str) -> Result<String> {
         return Err(anyhow!(
             "Refused opening directory outside user home directory"
         ));
+    }
+
+    std::process::Command::new("xdg-open")
+        .arg(&canon_target)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    Ok(canon_target.display().to_string())
+}
+
+/// Safely open/play a non-executable user file (video, audio, PDF, image, doc) inside `$HOME`
+/// with its default Linux desktop app via `xdg-open` (never invokes a shell or executables).
+fn open_linux_file(raw: &str) -> Result<String> {
+    use std::os::unix::fs::PermissionsExt;
+    let home = dirs::home_dir().ok_or_else(|| anyhow!("Could not resolve user home directory"))?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 300 {
+        return Err(anyhow!("Invalid file path"));
+    }
+
+    let candidate = if let Some(rest) = trimmed.strip_prefix("~/") {
+        home.join(rest)
+    } else if trimmed.starts_with('/') {
+        std::path::PathBuf::from(trimmed)
+    } else {
+        home.join(trimmed)
+    };
+
+    let canon_home = home.canonicalize().unwrap_or(home);
+    let canon_target = candidate
+        .canonicalize()
+        .map_err(|_| anyhow!("File not found: {trimmed}"))?;
+    if !canon_target.is_file() {
+        return Err(anyhow!("Path is not a regular file: {trimmed}"));
+    }
+    if !canon_target.starts_with(&canon_home) {
+        return Err(anyhow!("Refused opening file outside user home directory"));
+    }
+    let ext = canon_target
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    if matches!(ext.as_str(), "sh" | "bash" | "zsh" | "desktop" | "run" | "bin" | "appimage") {
+        return Err(anyhow!("Refused opening script/executable file: {trimmed}"));
+    }
+    let mode = std::fs::metadata(&canon_target)?.permissions().mode();
+    if mode & 0o111 != 0 {
+        return Err(anyhow!("Refused opening executable file: {trimmed}"));
     }
 
     std::process::Command::new("xdg-open")
@@ -1511,5 +1694,11 @@ mod tests {
     fn open_folder_blocks_outside_home() {
         assert!(open_linux_folder("/etc").is_err());
         assert!(open_linux_folder("../../etc").is_err());
+    }
+
+    #[test]
+    fn open_file_blocks_outside_home_and_scripts() {
+        assert!(open_linux_file("/etc/passwd").is_err());
+        assert!(open_linux_file("~/nonexistent-test-file-12345.mp4").is_err());
     }
 }

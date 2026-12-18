@@ -32,6 +32,16 @@ impl FastPathRouter {
         if cleaned.len() < 4 {
             return None;
         }
+        // Never fire speculative fast-path while the user is defining or deleting a trigger rule
+        if cleaned.contains("when i ")
+            || cleaned.contains("whenever i ")
+            || cleaned.contains("every time i ")
+            || cleaned.contains("remove trigger")
+            || cleaned.contains("delete trigger")
+            || cleaned.contains("clear trigger")
+        {
+            return None;
+        }
 
         // 1. Instant system volume & mute controls (via PipeWire wpctl, no window needed)
         if cleaned.contains("volume up") || cleaned.contains("turn up the volume") || cleaned.contains("louder") {

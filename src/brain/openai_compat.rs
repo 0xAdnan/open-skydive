@@ -7,15 +7,15 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use reqwest::Client;
 use serde_json::{Value, json};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use tracing::{debug, info, warn};
 
 /// Fully local / OpenAI-compatible vision+tool-calling brain adapter.
 /// Works 100% offline on GPU laptops with Ollama (`http://127.0.0.1:11434/v1`, e.g. `qwen3-vl:8b`),
 /// vLLM, llama.cpp server, LM Studio — or remotely over HTTPS with OpenRouter / OpenAI.
 enum LocalOutgoing {
-    LatestFrame(Vec<u8>),
     UserTurn(String),
     ToolResponse {
         call_id: String,
@@ -25,14 +25,25 @@ enum LocalOutgoing {
     Close,
 }
 
+struct SharedFrame {
+    seq: u64,
+    jpeg: Option<Vec<u8>>,
+}
+
 #[derive(Clone)]
 pub struct LocalBrainHandle {
     tx: mpsc::Sender<LocalOutgoing>,
+    frame: Arc<Mutex<SharedFrame>>,
+    frame_notify: Arc<Notify>,
 }
 
 impl LocalBrainHandle {
     pub async fn update_frame(&self, jpeg: Vec<u8>) {
-        let _ = self.tx.try_send(LocalOutgoing::LatestFrame(jpeg));
+        if let Ok(mut guard) = self.frame.lock() {
+            guard.seq = guard.seq.wrapping_add(1);
+            guard.jpeg = Some(jpeg);
+        }
+        self.frame_notify.notify_waiters();
     }
 
     pub async fn send_user_turn(&self, text: String) -> Result<()> {
@@ -63,6 +74,59 @@ impl LocalBrainHandle {
     }
 }
 
+fn is_one_shot_action(tool_name: &str) -> bool {
+    matches!(
+        tool_name,
+        "launch_app"
+            | "close_app"
+            | "open_folder"
+            | "open_file"
+            | "show_desktop"
+            | "open_url"
+            | "volume_change"
+            | "volume_mute"
+            | "focus_window"
+            | "close_window"
+            | "minimize_window"
+            | "annotate_circle"
+            | "annotate_arrow"
+            | "annotate_box"
+            | "annotate_note"
+            | "clear_annotations"
+            | "add_trigger"
+            | "remove_trigger"
+    )
+}
+
+async fn wait_for_fresh_frame(
+    frame: &Arc<Mutex<SharedFrame>>,
+    notify: &Arc<Notify>,
+    min_seq_exclusive: u64,
+    timeout: Duration,
+) -> (u64, Option<Vec<u8>>) {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let notified = notify.notified();
+        {
+            if let Ok(g) = frame.lock() {
+                if g.seq > min_seq_exclusive && g.jpeg.is_some() {
+                    return (g.seq, g.jpeg.clone());
+                }
+            }
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            break;
+        }
+        let _ = tokio::time::timeout(deadline - now, notified).await;
+    }
+    if let Ok(g) = frame.lock() {
+        (g.seq, g.jpeg.clone())
+    } else {
+        (min_seq_exclusive, None)
+    }
+}
+
 pub fn validate_http_endpoint(base_url: &str) -> Result<()> {
     let trimmed = base_url.trim();
     if trimmed.starts_with("https://")
@@ -88,6 +152,10 @@ pub fn connect_local_brain(
 
     let (out_tx, mut out_rx) = mpsc::channel::<LocalOutgoing>(32);
     let (ev_tx, ev_rx) = mpsc::channel::<BrainEvent>(64);
+    let shared_frame = Arc::new(Mutex::new(SharedFrame { seq: 0, jpeg: None }));
+    let frame_notify = Arc::new(Notify::new());
+    let task_frame = Arc::clone(&shared_frame);
+    let task_notify = Arc::clone(&frame_notify);
 
     let endpoint = format!("{}/chat/completions", cfg.base_url.trim_end_matches('/'));
     let model = cfg.model.clone();
@@ -101,8 +169,14 @@ pub fn connect_local_brain(
 
     let mut sys = format!(
         "You are Open Skydive, a fast local Linux desktop co-pilot watching the user's {screen_width}x{screen_height} desktop.\n\
-        Every image has a faint cyan 0..1000 coordinate ruler grid (lines every 100 units, labeled along top X and left Y edges). Read exact (x, y) coordinates from the ruler before clicking.\n\
-        Use `launch_app`, `close_app`, `list_windows`, `focus_window`, `close_window`, `minimize_window`, `open_folder`, `open_url`, `volume_change`, `volume_mute`, `add_trigger`, `click`, `type_text`, `press_key`, `scroll`, `annotate_circle`, `annotate_box`, `annotate_note`, `clear_annotations`.\n\
+        Every image has a cyan 0..1000 coordinate ruler grid (solid lines every 100 units labeled along bottom X and left+right Y edges; faint dashed hairlines every 50 units). Each turn may also include exact AT-SPI2 on-screen controls as `role \"label\" @x,y` — ALWAYS take coordinates from that list whenever your target appears there, as those are pixel-exact.\n\
+        Tools: `launch_app`, `close_app`, `list_windows`, `focus_window`, `close_window`, `minimize_window`, `open_folder`, `open_file`, `show_desktop`, `open_url`, `volume_change`, `volume_mute`, `add_trigger`, `list_triggers`, `remove_trigger`, `click`, `double_click`, `right_click`, `type_text`, `press_key`, `scroll`, `annotate_circle`, `annotate_box`, `annotate_note`, `clear_annotations`.\n\
+        CRITICAL LINUX RULES:\n\
+        - NEVER snipe tiny close `x` buttons when a shortcut or tool works! Use `press_key(\"ctrl+w\")` to close the active browser tab, `press_key(\"ctrl+t\")` for new tab, `press_key(\"ctrl+l\")` for URL bar, `press_key(\"alt+F4\")` or `close_app(app)` to close an app, `press_key(\"space\")` to play/pause media.\n\
+        - To show the desktop (minimize open windows), call `show_desktop`. To open a user folder (Desktop, Downloads, Documents, Music, Videos, Pictures), call `open_folder`.\n\
+        - To open or play a file (video, audio, PDF, image, doc) under home, prefer `open_file(path=\"Desktop/demo.mp4\")` OR `double_click(x, y)`! Never single-click a file expecting it to open.\n\
+        - When typing into a search box or input field, pass `x`, `y`, `clear_first=true`, and `press_enter=true` directly to `type_text` in ONE call.\n\
+        - ON-THE-FLY TRIGGERS: When the user asks to bind a snap, double-snap, clap, or spoken phrase to any action (e.g. 'when I snap my finger, close the tab' -> `add_trigger(trigger_type=\"snap\", action_kind=\"press_key\", target=\"ctrl+w\", label=\"Close tab\")`; 'when I snap, pause' -> `target=\"space\"`; 'when I clap, mute' -> `action_kind=\"volume_mute\", target=\"true\"`; 'when I say focus mode, close Discord' -> `trigger_type=\"phrase\", phrase=\"focus mode\", action_kind=\"close_app\", target=\"discord\"`), call `add_trigger` immediately!\n\
         Execute immediately without asking for confirmation. Keep text replies under 12 words."
     );
     if !startup_context.trim().is_empty() {
@@ -116,20 +190,39 @@ pub fn connect_local_brain(
 
     tokio::spawn(async move {
         let _ = ev_tx.send(BrainEvent::Ready).await;
-        let mut latest_jpeg: Option<Vec<u8>> = None;
         let mut history: Vec<Value> = vec![json!({ "role": "system", "content": sys })];
         let mut pending_tool_calls: usize = 0;
+        let mut tool_steps_in_turn: usize = 0;
+        let mut all_step_tools_one_shot_ok = true;
+        let mut last_click_detail: Option<String> = None;
+        let mut last_sent_frame_seq: u64 = 0;
+        const MAX_TOOL_STEPS_PER_TURN: usize = 4;
 
         while let Some(msg) = out_rx.recv().await {
             match msg {
-                LocalOutgoing::LatestFrame(jpeg) => {
-                    latest_jpeg = Some(jpeg);
-                }
                 LocalOutgoing::Close => break,
                 LocalOutgoing::UserTurn(text) => {
+                    tool_steps_in_turn = 0;
+                    all_step_tools_one_shot_ok = true;
+                    last_click_detail = None;
+                    strip_old_images(&mut history);
+                    let a11y_ctx = crate::a11y::snapshot_active_window(screen_width, screen_height)
+                        .await
+                        .format_for_prompt();
+                    let user_text = if let Some(ctx) = a11y_ctx {
+                        format!("{text}\n\n[Screen UI]\n{ctx}")
+                    } else {
+                        text
+                    };
+                    let (seq, latest_jpeg) = if let Ok(g) = task_frame.lock() {
+                        (g.seq, g.jpeg.clone())
+                    } else {
+                        (0, None)
+                    };
+                    last_sent_frame_seq = seq;
                     let content = if let Some(ref jpeg) = latest_jpeg {
                         json!([
-                            { "type": "text", "text": text },
+                            { "type": "text", "text": user_text },
                             {
                                 "type": "image_url",
                                 "image_url": {
@@ -138,7 +231,7 @@ pub fn connect_local_brain(
                             }
                         ])
                     } else {
-                        json!(text)
+                        json!(user_text)
                     };
                     history.push(json!({ "role": "user", "content": content }));
                     trim_history(&mut history, 14);
@@ -151,12 +244,37 @@ pub fn connect_local_brain(
                         &ev_tx,
                     )
                     .await;
+                    if pending_tool_calls > 0 {
+                        tool_steps_in_turn = 1;
+                    }
                 }
                 LocalOutgoing::ToolResponse {
                     call_id,
                     name,
-                    result,
+                    mut result,
                 } => {
+                    let ok = result.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+                    if !ok || !is_one_shot_action(&name) {
+                        all_step_tools_one_shot_ok = false;
+                    }
+                    // If the VLM single-clicked the exact same target again, nudge it to double-click / Return / open_file
+                    if name == "click" {
+                        if let Some(detail) = result.get("detail").and_then(|d| d.as_str()).map(ToString::to_string) {
+                            if detail.starts_with("clicked ") {
+                                if last_click_detail.as_deref() == Some(detail.as_str()) {
+                                    if let Some(obj) = result.as_object_mut() {
+                                        obj.insert(
+                                            "hint".to_string(),
+                                            json!("You already single-clicked this exact spot. In Linux file managers a single click only selects; use click(..., double=true), press_key('Return'), or open_file instead."),
+                                        );
+                                    }
+                                }
+                                last_click_detail = Some(detail);
+                            } else {
+                                last_click_detail = None;
+                            }
+                        }
+                    }
                     history.push(json!({
                         "role": "tool",
                         "tool_call_id": call_id,
@@ -165,12 +283,43 @@ pub fn connect_local_brain(
                     }));
                     pending_tool_calls = pending_tool_calls.saturating_sub(1);
                     if pending_tool_calls == 0 {
-                        // Attach freshest frame as a follow-up observation if available
-                        if let Some(ref jpeg) = latest_jpeg {
+                        // Skip redundant follow-up round-trip when a one-shot desktop action succeeded,
+                        // or when we've hit the max tool steps for a single voice turn.
+                        if all_step_tools_one_shot_ok || tool_steps_in_turn >= MAX_TOOL_STEPS_PER_TURN {
+                            let _ = ev_tx.send(BrainEvent::TurnComplete).await;
+                            all_step_tools_one_shot_ok = true;
+                            continue;
+                        }
+
+                        // Wait briefly for a genuinely NEW desktop frame after interactive UI actions
+                        // (click/type/scroll) so the VLM sees the post-action state instead of looping on stale pixels.
+                        let (new_seq, fresh_jpeg) = wait_for_fresh_frame(
+                            &task_frame,
+                            &task_notify,
+                            last_sent_frame_seq,
+                            Duration::from_millis(650),
+                        )
+                        .await;
+                        last_sent_frame_seq = new_seq;
+
+                        let a11y_ctx =
+                            crate::a11y::snapshot_active_window(screen_width, screen_height)
+                                .await
+                                .format_for_prompt();
+                        let obs_text = if let Some(ctx) = a11y_ctx {
+                            format!(
+                                "[Updated desktop frame after action. If the task is done, reply briefly without calling more tools.]\n\n[Screen UI]\n{ctx}"
+                            )
+                        } else {
+                            "[Updated desktop frame after action. If the task is done, reply briefly without calling more tools.]".to_string()
+                        };
+
+                        if let Some(ref jpeg) = fresh_jpeg {
+                            strip_old_images(&mut history);
                             history.push(json!({
                                 "role": "user",
                                 "content": [
-                                    { "type": "text", "text": "[Updated desktop frame after action. Continue if more steps are needed, otherwise summarize briefly.]" },
+                                    { "type": "text", "text": obs_text },
                                     {
                                         "type": "image_url",
                                         "image_url": {
@@ -181,6 +330,7 @@ pub fn connect_local_brain(
                             }));
                         }
                         trim_history(&mut history, 14);
+                        all_step_tools_one_shot_ok = true;
                         pending_tool_calls = run_completion_step(
                             &client,
                             &endpoint,
@@ -190,13 +340,23 @@ pub fn connect_local_brain(
                             &ev_tx,
                         )
                         .await;
+                        if pending_tool_calls > 0 {
+                            tool_steps_in_turn += 1;
+                        }
                     }
                 }
             }
         }
     });
 
-    Ok((LocalBrainHandle { tx: out_tx }, ev_rx))
+    Ok((
+        LocalBrainHandle {
+            tx: out_tx,
+            frame: shared_frame,
+            frame_notify,
+        },
+        ev_rx,
+    ))
 }
 
 async fn run_completion_step(
@@ -323,10 +483,44 @@ async fn run_completion_step(
     dispatched
 }
 
+fn strip_old_images(history: &mut [Value]) {
+    for msg in history.iter_mut() {
+        let Some(parts) = msg.get_mut("content").and_then(|c| c.as_array_mut()) else {
+            continue;
+        };
+        if !parts
+            .iter()
+            .any(|p| p.get("type").and_then(|t| t.as_str()) == Some("image_url"))
+        {
+            continue;
+        }
+        let text_parts: Vec<String> = parts
+            .iter()
+            .filter_map(|p| {
+                if p.get("type").and_then(|t| t.as_str()) == Some("text") {
+                    p.get("text").and_then(|s| s.as_str()).map(ToString::to_string)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let joined = text_parts.join(" ");
+        if let Some(obj) = msg.as_object_mut() {
+            obj.insert("content".to_string(), json!(joined));
+        }
+    }
+}
+
 fn trim_history(history: &mut Vec<Value>, max_non_system: usize) {
     if history.len() > max_non_system + 1 {
         let excess = history.len() - (max_non_system + 1);
         history.drain(1..=excess);
+        // Never leave an orphaned tool response or tool-call message at the start of history
+        while history.len() > 2
+            && history[1].get("role").and_then(|r| r.as_str()) != Some("user")
+        {
+            history.remove(1);
+        }
     }
 }
 
@@ -377,5 +571,39 @@ mod tests {
         assert!(validate_http_endpoint("http://remote.example.com/v1").is_err());
         assert!(validate_http_endpoint("http://127.0.0.1:11434/v1").is_ok());
         assert!(validate_http_endpoint("https://openrouter.ai/api/v1").is_ok());
+    }
+
+    #[test]
+    fn strip_old_images_replaces_multimodal_user_turn_with_text() {
+        let mut history = vec![
+            json!({ "role": "system", "content": "sys" }),
+            json!({
+                "role": "user",
+                "content": [
+                    { "type": "text", "text": "open firefox" },
+                    { "type": "image_url", "image_url": { "url": "data:image/jpeg;base64,AAA" } }
+                ]
+            }),
+            json!({ "role": "assistant", "content": "Opening Firefox." }),
+        ];
+        strip_old_images(&mut history);
+        assert_eq!(history[1]["content"], json!("open firefox"));
+        assert_eq!(history[2]["content"], json!("Opening Firefox."));
+    }
+
+    #[test]
+    fn trim_history_never_orphans_tool_messages() {
+        let mut history = vec![
+            json!({ "role": "system", "content": "sys" }),
+            json!({ "role": "user", "content": "u1" }),
+            json!({ "role": "assistant", "content": "", "tool_calls": [] }),
+            json!({ "role": "tool", "tool_call_id": "c1", "name": "click", "content": "{}" }),
+            json!({ "role": "user", "content": "u2" }),
+            json!({ "role": "assistant", "content": "done" }),
+        ];
+        trim_history(&mut history, 3);
+        assert_eq!(history[0]["role"], json!("system"));
+        assert_eq!(history[1]["role"], json!("user"));
+        assert_eq!(history[1]["content"], json!("u2"));
     }
 }

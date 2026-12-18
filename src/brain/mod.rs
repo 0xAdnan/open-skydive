@@ -77,6 +77,12 @@ pub enum DesktopAction {
     TypeText {
         text: String,
         #[serde(default)]
+        x: Option<f64>,
+        #[serde(default)]
+        y: Option<f64>,
+        #[serde(default)]
+        clear_first: bool,
+        #[serde(default)]
         press_enter: bool,
         #[serde(default)]
         sensitive: bool,
@@ -132,6 +138,10 @@ pub enum DesktopAction {
     OpenFolder {
         path: String,
     },
+    OpenFile {
+        path: String,
+    },
+    ShowDesktop,
     VolumeChange {
         delta_percent: i32,
     },
@@ -254,6 +264,8 @@ impl DesktopAction {
             Self::CloseApp { app } => format!("Close app: {app}"),
             Self::OpenUrl { url } => format!("Open URL: {url}"),
             Self::OpenFolder { path } => format!("Open folder: {path}"),
+            Self::OpenFile { path } => format!("Open file: {path}"),
+            Self::ShowDesktop => "Show desktop".to_string(),
             Self::VolumeChange { delta_percent } => {
                 if *delta_percent >= 0 {
                     format!("Volume +{delta_percent}%")

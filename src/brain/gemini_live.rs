@@ -520,7 +520,7 @@ fn tool_declarations() -> Value {
     json!([
         {
             "name": "click",
-            "description": "Click at normalized desktop coordinates (0..1000).",
+            "description": "Single left-click at normalized desktop coordinates (0..1000). Use exact @x,y from on-screen controls whenever listed.",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
@@ -530,6 +530,32 @@ fn tool_declarations() -> Value {
                     "double": { "type": "BOOLEAN", "description": "True for double-click" },
                     "description": { "type": "STRING", "description": "Short label of UI element being clicked" },
                     "sensitive": { "type": "BOOLEAN", "description": "True if clicking triggers send, delete, pay, submit, or irreversible action" }
+                },
+                "required": ["x", "y", "description"]
+            }
+        },
+        {
+            "name": "double_click",
+            "description": "Double-click at normalized coordinates (0..1000). Use to open files, videos, audio, folders, or desktop icons in Linux file managers.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "x": { "type": "NUMBER", "description": "Horizontal coordinate 0..1000" },
+                    "y": { "type": "NUMBER", "description": "Vertical coordinate 0..1000" },
+                    "description": { "type": "STRING", "description": "Short label of UI element being double-clicked" }
+                },
+                "required": ["x", "y", "description"]
+            }
+        },
+        {
+            "name": "right_click",
+            "description": "Right-click at normalized coordinates (0..1000) to open a context menu.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "x": { "type": "NUMBER", "description": "Horizontal coordinate 0..1000" },
+                    "y": { "type": "NUMBER", "description": "Vertical coordinate 0..1000" },
+                    "description": { "type": "STRING", "description": "Short label of UI element being right-clicked" }
                 },
                 "required": ["x", "y", "description"]
             }
@@ -577,11 +603,14 @@ fn tool_declarations() -> Value {
         },
         {
             "name": "type_text",
-            "description": "Type text into the currently focused field.",
+            "description": "Type text into the focused field. Optionally pass x, y (0..1000) to click the field first and clear_first=true to replace existing text.",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
                     "text": { "type": "STRING" },
+                    "x": { "type": "NUMBER", "description": "Optional horizontal coordinate 0..1000 to click before typing" },
+                    "y": { "type": "NUMBER", "description": "Optional vertical coordinate 0..1000 to click before typing" },
+                    "clear_first": { "type": "BOOLEAN", "description": "Select-all and clear existing text before typing" },
                     "press_enter": { "type": "BOOLEAN", "description": "Press Enter after typing" },
                     "sensitive": { "type": "BOOLEAN", "description": "True if submitting a message, command, or form" }
                 },
@@ -730,14 +759,14 @@ fn tool_declarations() -> Value {
         },
         {
             "name": "add_trigger",
-            "description": "Create an instant local on-the-fly trigger rule fired by a finger snap, double snap, clap, or spoken phrase. Runs locally in <40ms without waiting on the cloud.",
+            "description": "Create an instant local on-the-fly trigger rule fired by a finger snap, double snap, clap, or spoken phrase. Runs locally in <40ms without waiting on the model.",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
                     "trigger_type": { "type": "STRING", "enum": ["snap", "double_snap", "clap", "phrase"] },
                     "phrase": { "type": "STRING", "description": "Required only when trigger_type is 'phrase'" },
-                    "action_kind": { "type": "STRING", "enum": ["press_key", "launch_app", "close_app", "open_url", "open_folder", "type_text"] },
-                    "target": { "type": "STRING", "description": "Argument for the action (e.g. 'ctrl+w', 'teams', 'https://youtube.com', 'Desktop')" },
+                    "action_kind": { "type": "STRING", "enum": ["press_key", "launch_app", "close_app", "open_url", "open_folder", "open_file", "volume_change", "volume_mute", "type_text"] },
+                    "target": { "type": "STRING", "description": "Argument for the action (e.g. 'ctrl+w', 'space', 'teams', 'https://youtube.com', 'Desktop', 'Desktop/demo.mp4', '-10', 'true')" },
                     "label": { "type": "STRING", "description": "Short human-readable description shown in the HUD when fired" }
                 },
                 "required": ["trigger_type", "action_kind", "target"]
@@ -783,6 +812,25 @@ fn tool_declarations() -> Value {
                     "path": { "type": "STRING", "description": "Folder name or path under home directory" }
                 },
                 "required": ["path"]
+            }
+        },
+        {
+            "name": "open_file",
+            "description": "Open or play a file (video, audio, PDF, image, document) inside the user's home directory using its default Linux app (e.g. 'Desktop/demo.mp4', 'Downloads/report.pdf', 'Music/track.mp3'). Prefer this over clicking files in the file manager.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "path": { "type": "STRING", "description": "File path relative to home directory (e.g. 'Desktop/demo.mp4') or full path under ~" }
+                },
+                "required": ["path"]
+            }
+        },
+        {
+            "name": "show_desktop",
+            "description": "Show the Linux desktop by hiding open windows (closes nothing). Use when the user says 'show desktop' or 'go to desktop'.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {}
             }
         },
         {
@@ -858,6 +906,22 @@ fn parse_tool_call(name: &str, args: &Value) -> Result<DesktopAction> {
                 sensitive: b("sensitive"),
             })
         }
+        "double_click" => Ok(DesktopAction::Click {
+            x: f("x").ok_or_else(|| anyhow!("missing x"))?,
+            y: f("y").ok_or_else(|| anyhow!("missing y"))?,
+            button: MouseButton::Left,
+            double: true,
+            description: s("description").unwrap_or_default(),
+            sensitive: false,
+        }),
+        "right_click" => Ok(DesktopAction::Click {
+            x: f("x").ok_or_else(|| anyhow!("missing x"))?,
+            y: f("y").ok_or_else(|| anyhow!("missing y"))?,
+            button: MouseButton::Right,
+            double: false,
+            description: s("description").unwrap_or_default(),
+            sensitive: false,
+        }),
         "move_mouse" => Ok(DesktopAction::MoveMouse {
             x: f("x").ok_or_else(|| anyhow!("missing x"))?,
             y: f("y").ok_or_else(|| anyhow!("missing y"))?,
@@ -877,6 +941,9 @@ fn parse_tool_call(name: &str, args: &Value) -> Result<DesktopAction> {
         }),
         "type_text" => Ok(DesktopAction::TypeText {
             text: s("text").ok_or_else(|| anyhow!("missing text"))?,
+            x: f("x"),
+            y: f("y"),
+            clear_first: b("clear_first"),
             press_enter: b("press_enter"),
             sensitive: b("sensitive"),
         }),
@@ -922,6 +989,10 @@ fn parse_tool_call(name: &str, args: &Value) -> Result<DesktopAction> {
         "open_folder" => Ok(DesktopAction::OpenFolder {
             path: s("path").ok_or_else(|| anyhow!("missing path"))?,
         }),
+        "open_file" => Ok(DesktopAction::OpenFile {
+            path: s("path").ok_or_else(|| anyhow!("missing path"))?,
+        }),
+        "show_desktop" => Ok(DesktopAction::ShowDesktop),
         "volume_change" => Ok(DesktopAction::VolumeChange {
             delta_percent: i("delta_percent").unwrap_or(10).clamp(-50, 50) as i32,
         }),
@@ -976,6 +1047,8 @@ pub fn action_tool_name(action: &DesktopAction) -> &'static str {
         DesktopAction::CloseApp { .. } => "close_app",
         DesktopAction::OpenUrl { .. } => "open_url",
         DesktopAction::OpenFolder { .. } => "open_folder",
+        DesktopAction::OpenFile { .. } => "open_file",
+        DesktopAction::ShowDesktop => "show_desktop",
         DesktopAction::VolumeChange { .. } => "volume_change",
         DesktopAction::VolumeMute { .. } => "volume_mute",
         DesktopAction::ListWindows => "list_windows",

@@ -267,7 +267,8 @@ fn sample_luma(rgb: &[u8], width: usize, x: usize, y: usize) -> u32 {
     (r * 77 + g * 150 + b * 29) >> 8
 }
 
-/// Draw a subtle 0..1000 coordinate grid (lines every 100 units + high-contrast edge labels)
+/// Draw a subtle 0..1000 coordinate grid (major lines every 100 units, fine hairlines every 50 units,
+/// plus high-contrast edge labels on bottom/left/right so top-edge browser tabs are never obscured)
 /// directly onto the RGB frame sent to the vision model. Never shown on the user's real monitor.
 fn overlay_coordinate_ruler(rgb: &mut [u8], width: u32, height: u32) {
     let w = width as usize;
@@ -276,12 +277,24 @@ fn overlay_coordinate_ruler(rgb: &mut [u8], width: u32, height: u32) {
         return;
     }
 
-    // Subtle blended cyan gridlines every 100 normalized units (0..1000)
+    // Subtle 50-unit minor hairlines (50, 150, ..., 950) for fine button alignment
+    for step in 0..10 {
+        let half_x = ((step * 2 + 1) * w) / 20;
+        let half_y = ((step * 2 + 1) * h) / 20;
+        for y in (0..h).step_by(2) {
+            blend_px(rgb, w, half_x, y, 56, 189, 248, 22);
+        }
+        for x in (0..w).step_by(2) {
+            blend_px(rgb, w, x, half_y, 56, 189, 248, 22);
+        }
+    }
+
+    // Major blended cyan gridlines every 100 normalized units (0..1000)
     for step in 1..10 {
         let gx = (step * w) / 10;
         let gy = (step * h) / 10;
         let is_major = step % 2 == 0;
-        let alpha = if is_major { 64u16 } else { 36u16 };
+        let alpha = if is_major { 64u16 } else { 38u16 };
 
         for y in 0..h {
             blend_px(rgb, w, gx, y, 56, 189, 248, alpha);
@@ -291,10 +304,11 @@ fn overlay_coordinate_ruler(rgb: &mut [u8], width: u32, height: u32) {
         }
 
         let label = format!("{}", step * 100);
-        // Top edge X ruler badge
-        draw_mini_label(rgb, w, h, gx.saturating_sub(14), 4, &label);
-        // Left edge Y ruler badge
+        // Bottom edge X ruler badge (keeps top browser tab bar & close buttons 100% unobstructed!)
+        draw_mini_label(rgb, w, h, gx.saturating_sub(11), h.saturating_sub(14), &label);
+        // Left & right edge Y ruler badges so right-side targets don't require tracing across the screen
         draw_mini_label(rgb, w, h, 4, gy.saturating_sub(6), &label);
+        draw_mini_label(rgb, w, h, w.saturating_sub(26), gy.saturating_sub(6), &label);
     }
 }
 

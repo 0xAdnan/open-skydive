@@ -62,6 +62,8 @@ pub enum VoiceEvent {
     LocalAcousticPcm { pcm: Vec<u8>, rms_norm: f32 },
     /// Live microphone level (0.0..=1.0) for the HUD waveform meter.
     MicLevel(f32),
+    /// Non-transcript HUD status hint (e.g. "Listening...", "Transcribing...") that never triggers commands.
+    StatusHint(String),
     /// Active backend notification for the HUD.
     BackendChanged(String),
 }
@@ -221,6 +223,7 @@ pub async fn detect_hex_status() -> HexStatus {
 /// - `Disabled`: no microphone capture (keyboard pill / terminal input only).
 pub async fn spawn_voice_pipeline(
     source: VoiceSource,
+    whisper_url: &str,
     control: VoiceControl,
 ) -> Result<mpsc::Receiver<VoiceEvent>> {
     let (tx, rx) = mpsc::channel::<VoiceEvent>(32);
@@ -235,6 +238,9 @@ pub async fn spawn_voice_pipeline(
     let hex_status = detect_hex_status().await;
 
     match source {
+        VoiceSource::Whisper => {
+            crate::whisper::spawn_whisper_worker(whisper_url.to_string(), control, tx).await?;
+        }
         VoiceSource::Sherpa => {
             crate::sherpa::spawn_sherpa_worker(control, tx).await?;
         }

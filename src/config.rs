@@ -64,6 +64,8 @@ impl Default for BrainProvider {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum VoiceSource {
+    /// Remote or local Whisper.cpp HTTP server (e.g. Whisper Large-v3-Turbo on GPU via SSH tunnel).
+    Whisper,
     /// Embedded pure-Rust Sherpa-ONNX local CPU streaming STT (Zipformer-20M int8, ~25 MB, zero Python/GPU).
     Sherpa,
     /// Use running Hex desktop app (/streams local STT) if detected; otherwise stream mic audio directly to Gemini Live.
@@ -255,6 +257,8 @@ pub struct Config {
     pub provider: BrainProvider,
     pub action_speed: ActionSpeed,
     pub voice_source: VoiceSource,
+    /// Whisper.cpp HTTP `/inference` URL used when `voice_source = "whisper"`.
+    pub whisper_url: String,
     /// Persistent user preferences sent to the model (e.g. "Prefer Firefox over Chrome").
     pub custom_instructions: String,
     pub gemini: GeminiConfig,
@@ -271,6 +275,7 @@ impl Default for Config {
             provider: BrainProvider::Gemini,
             action_speed: ActionSpeed::Balanced,
             voice_source: VoiceSource::DirectMic,
+            whisper_url: "http://127.0.0.1:11436/inference".to_string(),
             custom_instructions: String::new(),
             gemini: GeminiConfig::default(),
             local_brain: LocalBrainConfig::default(),
@@ -364,14 +369,25 @@ impl Config {
         r##"# Open Skydive configuration
 # Set GEMINI_API_KEY in your environment (recommended) or below under [gemini].
 
+# Brain provider: "gemini" (cloud Live WebSocket) | "local" (OpenAI-compatible VLM: llama-server, Ollama, vLLM)
+provider = "local"
+
 # Cursor and typing pacing: "deliberate" | "balanced" | "fast"
 action_speed = "balanced"
 
-# Voice input mode: "auto" (Hex /streams if running, else direct mic) | "hex" | "directmic" | "disabled"
-voice_source = "auto"
+# Voice input mode: "whisper" (whisper.cpp HTTP server) | "sherpa" (embedded CPU) | "auto" | "hex" | "directmic" | "disabled"
+voice_source = "sherpa"
+# Used when voice_source = "whisper" (loopback or https://)
+whisper_url = "http://127.0.0.1:11436/inference"
 
 # Persistent instructions appended to every session
 custom_instructions = ""
+
+[local_brain]
+# Any OpenAI-compatible vision+tool-calling endpoint (llama-server, Ollama, vLLM, SSH-tunneled GPU server)
+base_url = "http://127.0.0.1:11434/v1"
+model = "qwen3-vl:8b-instruct"
+# api_key = ""
 
 [gemini]
 # Live API WebSocket model:

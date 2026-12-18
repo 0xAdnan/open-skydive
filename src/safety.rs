@@ -165,6 +165,7 @@ impl SafetyGuard {
                 text,
                 press_enter,
                 sensitive,
+                ..
             } => {
                 if *sensitive {
                     return SafetyVerdict::RequireConfirmation {
@@ -370,6 +371,9 @@ mod tests {
         let mut guard = SafetyGuard::new(SafetyConfig::default(), BudgetConfig::default());
         let verdict = guard.check_action(&DesktopAction::TypeText {
             text: "-----BEGIN OPENSSH PRIVATE KEY-----".to_string(),
+            x: None,
+            y: None,
+            clear_first: false,
             press_enter: false,
             sensitive: false,
         });

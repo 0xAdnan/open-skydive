@@ -34,15 +34,16 @@ your voice ──► Sherpa-ONNX (42 MB CPU) ──► Fast-Path (<20 ms local) 
                                                                         Frosted 60 FPS Overlay
 ```
 
-1. **Streaming Voice (CPU-native, zero GPU needed):**
-   - **Embedded Sherpa-ONNX (`--voice sherpa`):** Statically linked `sherpa-onnx` + quantized `Zipformer-EN-20M` (~42 MB int8, auto-downloaded on first run). Runs ~10× faster than real time on a normal laptop CPU with ~650 ms endpoint detection — no Python, no external daemon, no GPU.
+1. **Streaming & GPU Voice (Zero Python needed):**
+   - **Whisper.cpp GPU/HTTP (`--voice whisper`):** Local adaptive energy VAD + in-memory WAV sent to any local or SSH-tunneled `whisper-server` (e.g. `ggml-large-v3-turbo-q8_0`, ~175 ms on GPU, default `http://127.0.0.1:11436/inference`).
+   - **Embedded Sherpa-ONNX (`--voice sherpa`):** Statically linked `sherpa-onnx` + quantized `Zipformer-EN-20M` (~42 MB int8, auto-downloaded on first run). Runs ~10× faster than real time on a normal laptop CPU — no Python, no external daemon, no GPU.
    - **Direct Mic (`--voice directmic`):** Streams 16 kHz PipeWire audio straight to Gemini Live's native server-side VAD.
    - **Earlybird-29M (`--voice earlybird`)** and **Hex (`--voice hex`)** are also supported out of the box.
-2. **Speculative Fast-Path (<20 ms local):** Obvious commands (*open app*, *open folder*, *volume up/down*, *mute*, *clear drawings*) fire locally the instant the words land — before waiting on any LLM.
-3. **Live Desktop Video + Invisible Coordinate Ruler:** Streams downscaled PipeWire video frames (`gst-launch-1.0 pipewiresrc`), skips unchanged static frames via a 64-bit dHash (cutting visual tokens 50–80%), and stamps a faint 0–1000 coordinate ruler only onto outgoing model frames (never visible on your monitor).
-4. **Pluggable Brain (Cloud or 100% Offline GPU):**
+2. **Speculative Fast-Path (<20 ms local) & On-the-Fly Triggers:** Obvious commands (*open app*, *open folder*, *volume up/down*, *mute*, *clear drawings*) and custom acoustic/phrase triggers (*"when I snap my finger, close the tab"*, *"when I clap, mute"*, *"when I say focus mode, close Discord"*) fire locally without waiting on any LLM.
+3. **Live Desktop Video + AT-SPI2 UI Controls + Coordinate Ruler:** Streams downscaled PipeWire video frames (`gst-launch-1.0 pipewiresrc`), skips unchanged static frames via a 64-bit dHash (cutting visual tokens 50–80%), reads exact visible button/tab/field coordinates (`@x,y`) from Linux AT-SPI2 Accessibility, and stamps a non-obscuring 50-unit 0–1000 coordinate ruler onto outgoing model frames (never visible on your monitor).
+4. **Pluggable Brain (100% Local/Remote GPU or Cloud):**
+   - **100% Local / Self-Hosted GPU (`--provider local`):** Plug in any OpenAI-compatible vision+tool-calling endpoint (`llama-server`, `Ollama`, `vLLM`, e.g. `qwen3-vl:8b-instruct` or `qwen3-vl:30b-a3b-instruct` locally or over an encrypted `ssh -L` tunnel) — zero API keys, zero cloud uploads.
    - **Cloud Live (`--provider gemini`):** Persistent TLS WebSocket to Gemini Live (`gemini-4-live`, `gemini-3.8-live`, `gemini-3.1-flash-live-preview`). Works smoothly on any non-GPU laptop.
-   - **100% Local GPU (`--provider local`):** Any OpenAI-compatible vision endpoint (`Ollama`, `vLLM`, `llama.cpp`, e.g. `qwen3-vl:8b` at `http://127.0.0.1:11434/v1`) — zero API keys, zero cloud uploads.
 5. **Frosted Capsule HUD & Click-Through Canvas:** Minimal `464×52` frosted glass capsule with a 4-bar live mic level meter, crisp single-line status/caption, circular Stop button, and a click-through annotation layer that stays completely unmapped whenever empty.
 
 ---
@@ -91,12 +92,18 @@ export GEMINI_API_KEY="your-key"
 open-skydive run --voice sherpa
 ```
 
-### Option B: 100% Local & Offline on a GPU Linux machine (zero API keys)
+### Option B: 100% Local / Self-Hosted GPU (zero API keys)
+
+Plug in any OpenAI-compatible vision+tool-calling server (`llama-server`, Ollama, or vLLM) — locally or over an encrypted SSH tunnel (`ssh -N -L 11435:127.0.0.1:11434 -L 11436:127.0.0.1:11436 user@your-gpu-host`):
 
 ```bash
-ollama pull qwen3-vl:8b
+# With Ollama + embedded CPU Sherpa STT
+ollama pull qwen3-vl:8b-instruct
 open-skydive download-stt
-open-skydive run --provider local --model qwen3-vl:8b --voice sherpa
+open-skydive run --provider local --model qwen3-vl:8b-instruct --voice sherpa
+
+# Or with llama-server (CUDA) + whisper-server (Whisper Large-v3-Turbo)
+open-skydive run --provider local --base-url http://127.0.0.1:11435/v1 --model qwen3-vl:30b-a3b-instruct --voice whisper --whisper-url http://127.0.0.1:11436/inference
 ```
 
 ### Option C: Direct Mic to Gemini Live (zero model downloads)
