@@ -5,7 +5,7 @@ Open-source, local-first voice + live-video AI co-pilot for Linux (Wayland & X11
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform: Linux](https://img.shields.io/badge/Platform-Linux%20Wayland%20%7C%20X11-111827.svg)](#install)
-[![Rust + Electron](https://img.shields.io/badge/Built%20with-Rust%20%2B%20Electron-0a7aff.svg)](#architecture)
+[![Rust + Tauri v2](https://img.shields.io/badge/Built%20with-Rust%20%2B%20Tauri%20v2-0a7aff.svg)](#architecture)
 
 - **Plug in any Vision-Language Model:** Runs 100% locally or over an encrypted SSH tunnel with any chat-completions VLM (`llama-server`, Ollama, vLLM — e.g. `qwen3-vl:8b-instruct` or `qwen3-vl:30b-a3b-instruct`), or with a realtime multimodal WebSocket backend.
 - **Pixel-accurate clicking on any app:** Combines a non-obscuring 50-unit coordinate ruler, Linux AT-SPI2 UI control grounding, and **2-pass zoomed crop-and-refine** (`1.3 px` average error on 14–18 px icons, with `{"found": false}` wider-crop fallback and magenta `+` follow-up click feedback).
@@ -96,7 +96,7 @@ cargo build --release
 ./target/release/open-skydive setup
 ```
 
-*(Optional: build the Electron desktop app & `.deb` installer: `cd desktop && npm install && npm run build:deb`.)*
+*(Optional: build the lightweight **Tauri v2** desktop control center — ~10 MB native WebKitGTK binary instead of Electron: `sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev && cd desktop && npm install && npm run build`.)*
 
 ### Debian / Ubuntu
 

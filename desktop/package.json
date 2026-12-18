@@ -1,23 +1,19 @@
 {
   "name": "open-skydive-desktop",
-  "desktopName": "open-skydive",
   "productName": "Open Skydive",
   "version": "0.1.0",
-  "description": "Open-source real-time voice + live-video AI desktop co-pilot for Linux with Hex integration",
+  "description": "Lightweight Tauri v2 desktop control center for Open Skydive",
   "license": "MIT",
-  "main": "main.cjs",
   "author": "Open Skydive Contributors",
   "homepage": "https://github.com/0xAdnan/open-skydive",
   "scripts": {
-    "start": "electron --no-sandbox .",
-    "test": "node --test test/e2e.test.cjs",
-    "stage:bin": "mkdir -p resources/bin/linux-x64 && cp ../target/release/open-skydive resources/bin/linux-x64/open-skydive && chmod 755 resources/bin/linux-x64/open-skydive",
-    "build:deb": "npm run stage:bin && electron-builder --linux deb --config electron-builder.yml",
-    "build:appimage": "npm run stage:bin && electron-builder --linux AppImage --config electron-builder.yml",
-    "package": "npm run stage:bin && electron-builder --linux deb AppImage --config electron-builder.yml"
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "build:deb": "tauri build --bundles deb",
+    "build:appimage": "tauri build --bundles appimage",
+    "test": "node --test test/e2e.test.cjs"
   },
   "devDependencies": {
-    "electron": "^35.0.0",
-    "electron-builder": "^26.0.12"
+    "@tauri-apps/cli": "^2.5.0"
   }
 }

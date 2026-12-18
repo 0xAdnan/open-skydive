@@ -6,4 +6,6 @@ Cargo.lock
 desktop/node_modules
 desktop/dist
 desktop/resources
+desktop/src-tauri/target
+desktop/src-tauri/gen
 

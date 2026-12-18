@@ -22,50 +22,64 @@ function execAsync(bin, args, env) {
   });
 }
 
-test("Electron IPC contract: every preload invoke channel has a matching ipcMain.handle", () => {
-  const preload = fs.readFileSync(path.join(desktopDir, "preload.cjs"), "utf8");
-  const main = fs.readFileSync(path.join(desktopDir, "main.cjs"), "utf8");
+test("Tauri v2 IPC contract: every frontend invoke() has a registered #[tauri::command]", () => {
+  const appJs = fs.readFileSync(path.join(desktopDir, "renderer", "app.js"), "utf8");
+  const mainRs = fs.readFileSync(path.join(desktopDir, "src-tauri", "src", "main.rs"), "utf8");
 
-  const invoked = [...preload.matchAll(/ipcRenderer\.invoke\("([^"]+)"/g)].map((m) => m[1]);
-  const handled = new Set([...main.matchAll(/ipcMain\.handle\("([^"]+)"/g)].map((m) => m[1]));
+  const invoked = [...appJs.matchAll(/invoke\("([^"]+)"/g)].map((m) => m[1]);
+  const handlerBlock = mainRs.match(/generate_handler!\[([\s\S]*?)\]/)?.[1] || "";
+  const registered = new Set(
+    handlerBlock
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean)
+  );
 
-  assert.ok(invoked.length >= 10, `expected >=10 IPC channels, got ${invoked.length}`);
-  for (const ch of invoked) {
-    assert.ok(handled.has(ch), `preload invokes "${ch}" but main.cjs has no ipcMain.handle("${ch}")`);
+  assert.ok(invoked.length >= 10, `expected >=10 Tauri commands, got ${invoked.length}`);
+  for (const cmd of invoked) {
+    assert.ok(
+      registered.has(cmd),
+      `renderer invokes "${cmd}" but src-tauri/src/main.rs does not register it in generate_handler![]`
+    );
   }
 });
 
-test("Electron security hardening & secret hygiene", () => {
-  const main = fs.readFileSync(path.join(desktopDir, "main.cjs"), "utf8");
-  assert.match(main, /contextIsolation:\s*true/);
-  assert.match(main, /nodeIntegration:\s*false/);
-  assert.match(main, /sandbox:\s*true/);
-  assert.match(main, /webSecurity:\s*true/);
-  assert.match(main, /mode:\s*0o600/);
-  assert.match(main, /"whisper"/, "main.cjs should allow whisper voice source");
+test("Tauri v2 security hardening, CSP, capabilities, and 0600 secret hygiene", () => {
+  const conf = JSON.parse(
+    fs.readFileSync(path.join(desktopDir, "src-tauri", "tauri.conf.json"), "utf8")
+  );
+  const caps = JSON.parse(
+    fs.readFileSync(path.join(desktopDir, "src-tauri", "capabilities", "default.json"), "utf8")
+  );
+  const coreRs = fs.readFileSync(path.join(desktopDir, "src-tauri", "src", "core.rs"), "utf8");
+
+  assert.equal(conf.app.withGlobalTauri, true);
+  assert.match(conf.app.security.csp, /default-src 'self'/);
+  assert.equal(conf.build.frontendDist, "../renderer");
+  assert.ok(caps.permissions.includes("core:default"));
+  assert.ok(caps.permissions.includes("core:event:default"));
+  assert.match(coreRs, /0o600/);
+  assert.match(coreRs, /whisper_url/);
+  assert.match(coreRs, /zoom_refine/);
 });
 
-test("Renderer HTML and app.js reference valid preload methods and element IDs", () => {
+test("Renderer HTML and app.js reference valid element IDs and Tauri events", () => {
   const html = fs.readFileSync(path.join(desktopDir, "renderer", "index.html"), "utf8");
   const appJs = fs.readFileSync(path.join(desktopDir, "renderer", "app.js"), "utf8");
-  const preload = fs.readFileSync(path.join(desktopDir, "preload.cjs"), "utf8");
-
-  const exposedMethods = new Set(
-    [...preload.matchAll(/^\s+([a-zA-Z0-9_]+):\s*\(/gm)].map((m) => m[1])
-  );
-  const usedMethods = [...appJs.matchAll(/window\.skydive\.([a-zA-Z0-9_]+)/g)].map((m) => m[1]);
-  assert.ok(usedMethods.length >= 5);
-  for (const m of usedMethods) {
-    assert.ok(exposedMethods.has(m), `renderer calls window.skydive.${m} which is not exposed in preload.cjs`);
-  }
+  const mainRs = fs.readFileSync(path.join(desktopDir, "src-tauri", "src", "main.rs"), "utf8");
 
   const staticIds = [...appJs.matchAll(/getElementById\("([^"]+)"\)/g)].map((m) => m[1]);
-  assert.ok(staticIds.length >= 4);
+  assert.ok(staticIds.length >= 8);
   for (const id of staticIds) {
     assert.ok(
       html.includes(`id="${id}"`),
       `renderer/app.js queries #${id} which is missing from renderer/index.html`
     );
+  }
+
+  for (const ev of ["engine:state", "engine:log"]) {
+    assert.ok(appJs.includes(`"${ev}"`), `app.js should listen to ${ev}`);
+    assert.ok(mainRs.includes(`"${ev}"`), `main.rs should emit ${ev}`);
   }
 });
 
@@ -75,7 +89,7 @@ test("Desktop-to-engine E2E: spawns open-skydive binary with isolated config & c
   const bin = fs.existsSync(releaseBin) ? releaseBin : debugBin;
   assert.ok(fs.existsSync(bin), "Expected compiled open-skydive binary in target/release or target/debug");
 
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "open-skydive-desktop-e2e-"));
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "open-skydive-tauri-e2e-"));
   const env = {
     ...process.env,
     XDG_CONFIG_HOME: path.join(tmpRoot, "config"),
