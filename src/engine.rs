@@ -29,11 +29,12 @@ enum BrainHandle {
 }
 
 impl BrainHandle {
-    async fn send_video_frame(&self, jpeg: Vec<u8>) -> Result<()> {
+    async fn send_video_frame(&self, frame: crate::capture::CapturedFrame) -> Result<()> {
         match self {
-            Self::Gemini(g) => g.send_video_frame(jpeg).await,
+            Self::Gemini(g) => g.send_video_frame(frame.jpeg_bytes).await,
             Self::Local(l) => {
-                l.update_frame(jpeg).await;
+                l.update_frame(frame.jpeg_bytes, frame.clean_rgb, frame.width, frame.height)
+                    .await;
                 Ok(())
             }
         }
@@ -267,7 +268,7 @@ pub async fn run_session(cfg: Config) -> Result<()> {
                     }
                 }
                 debug!(seq = frame.seq, bytes = frame.jpeg_bytes.len(), diff = frame.diff_bits, "Streaming desktop frame");
-                if let Err(err) = brain.send_video_frame(frame.jpeg_bytes).await {
+                if let Err(err) = brain.send_video_frame(frame).await {
                     warn!("Frame send failed: {}", redact_secrets(&err.to_string()));
                     break;
                 }

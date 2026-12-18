@@ -14,11 +14,13 @@ use tokio::process::Command;
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
-/// A JPEG-encoded desktop frame ready to stream to Gemini Live.
+/// A JPEG-encoded desktop frame ready to stream to Gemini Live, plus the clean un-ruled RGB buffer
+/// used for high-precision 2-pass zoomed click refinement.
 #[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct CapturedFrame {
     pub jpeg_bytes: Vec<u8>,
+    pub clean_rgb: Arc<Vec<u8>>,
     pub width: u32,
     pub height: u32,
     pub seq: u64,
@@ -194,6 +196,7 @@ pub fn spawn_pipewire_capture(
 
             let frame = CapturedFrame {
                 jpeg_bytes,
+                clean_rgb: Arc::new(raw_buf.clone()),
                 width: target_w,
                 height: target_h,
                 seq,

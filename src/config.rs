@@ -95,6 +95,8 @@ pub struct LocalBrainConfig {
     pub model: String,
     /// Optional Bearer API key (not needed for local Ollama/vLLM).
     pub api_key: Option<String>,
+    /// Automatic 2-pass zoomed crop-and-refine before clicking (~250 ms, cuts click error from ~10px to ~1-2px).
+    pub zoom_refine: bool,
 }
 
 impl Default for LocalBrainConfig {
@@ -103,6 +105,7 @@ impl Default for LocalBrainConfig {
             base_url: "http://127.0.0.1:11434/v1".to_string(),
             model: "qwen3-vl:8b".to_string(),
             api_key: None,
+            zoom_refine: true,
         }
     }
 }
