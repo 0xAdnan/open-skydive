@@ -7,7 +7,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
-use image::{ExtendedColorType, RgbImage};
+use image::{ExtendedColorType, ImageFormat, RgbImage};
 use reqwest::Client;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
@@ -222,6 +222,7 @@ pub fn connect_local_brain(
         let mut tool_steps_in_turn: usize = 0;
         let mut all_step_tools_one_shot_ok = true;
         let mut last_click_detail: Option<String> = None;
+        let mut last_click_norm: Option<(f64, f64)> = None;
         let mut last_sent_frame_seq: u64 = 0;
         const MAX_TOOL_STEPS_PER_TURN: usize = 4;
 
@@ -262,7 +263,7 @@ pub fn connect_local_brain(
                     };
                     history.push(json!({ "role": "user", "content": content }));
                     trim_history(&mut history, 14);
-                    pending_tool_calls = run_completion_step(
+                    let (dispatched, clicked_pt) = run_completion_step(
                         &client,
                         &endpoint,
                         &model,
@@ -272,6 +273,8 @@ pub fn connect_local_brain(
                         if zoom_refine { latest_clean.as_ref() } else { None },
                     )
                     .await;
+                    pending_tool_calls = dispatched;
+                    last_click_norm = clicked_pt;
                     if pending_tool_calls > 0 {
                         tool_steps_in_turn = 1;
                     }
@@ -334,15 +337,27 @@ pub fn connect_local_brain(
                             crate::a11y::snapshot_active_window(screen_width, screen_height)
                                 .await
                                 .format_for_prompt();
+                        let (obs_header, stamped_jpeg) =
+                            if let (Some(jpeg), Some((lx, ly))) = (&fresh_jpeg, last_click_norm) {
+                                let marked = stamp_click_crosshair_on_jpeg(jpeg, lx, ly)
+                                    .unwrap_or_else(|| jpeg.clone());
+                                (
+                                    "[Updated desktop frame after action. A bright magenta '+' marks where your last click landed — if it missed the target, adjust coordinates relative to that '+'. If the task is done, reply briefly without calling more tools.]",
+                                    Some(marked),
+                                )
+                            } else {
+                                (
+                                    "[Updated desktop frame after action. If the task is done, reply briefly without calling more tools.]",
+                                    fresh_jpeg.clone(),
+                                )
+                            };
                         let obs_text = if let Some(ctx) = a11y_ctx {
-                            format!(
-                                "[Updated desktop frame after action. If the task is done, reply briefly without calling more tools.]\n\n[Screen UI]\n{ctx}"
-                            )
+                            format!("{obs_header}\n\n[Screen UI]\n{ctx}")
                         } else {
-                            "[Updated desktop frame after action. If the task is done, reply briefly without calling more tools.]".to_string()
+                            obs_header.to_string()
                         };
 
-                        if let Some(ref jpeg) = fresh_jpeg {
+                        if let Some(ref jpeg) = stamped_jpeg {
                             strip_old_images(&mut history);
                             history.push(json!({
                                 "role": "user",
@@ -359,7 +374,7 @@ pub fn connect_local_brain(
                         }
                         trim_history(&mut history, 14);
                         all_step_tools_one_shot_ok = true;
-                        pending_tool_calls = run_completion_step(
+                        let (dispatched, clicked_pt) = run_completion_step(
                             &client,
                             &endpoint,
                             &model,
@@ -369,6 +384,8 @@ pub fn connect_local_brain(
                             if zoom_refine { fresh_clean.as_ref() } else { None },
                         )
                         .await;
+                        pending_tool_calls = dispatched;
+                        last_click_norm = clicked_pt;
                         if pending_tool_calls > 0 {
                             tool_steps_in_turn += 1;
                         }
@@ -396,7 +413,7 @@ async fn run_completion_step(
     history: &mut Vec<Value>,
     ev_tx: &mpsc::Sender<BrainEvent>,
     clean_frame: Option<&CleanFrame>,
-) -> usize {
+) -> (usize, Option<(f64, f64)>) {
     let body = json!({
         "model": model,
         "messages": history,
@@ -423,7 +440,7 @@ async fn run_completion_step(
                 )))
                 .await;
             let _ = ev_tx.send(BrainEvent::TurnComplete).await;
-            return 0;
+            return (0, None);
         }
     };
 
@@ -435,12 +452,12 @@ async fn run_completion_step(
             .send(BrainEvent::TextDelta(format!("Model error HTTP {st}")))
             .await;
         let _ = ev_tx.send(BrainEvent::TurnComplete).await;
-        return 0;
+        return (0, None);
     }
 
     let Ok(val) = resp.json::<Value>().await else {
         let _ = ev_tx.send(BrainEvent::TurnComplete).await;
-        return 0;
+        return (0, None);
     };
 
     if let Some(total) = val
@@ -461,7 +478,7 @@ async fn run_completion_step(
         .and_then(|c| c.get("message"))
     else {
         let _ = ev_tx.send(BrainEvent::TurnComplete).await;
-        return 0;
+        return (0, None);
     };
 
     history.push(msg.clone());
@@ -475,6 +492,7 @@ async fn run_completion_step(
     }
 
     let mut dispatched = 0usize;
+    let mut last_clicked: Option<(f64, f64)> = None;
     if let Some(calls) = msg.get("tool_calls").and_then(|t| t.as_array()) {
         for call in calls {
             let call_id = call
@@ -497,7 +515,8 @@ async fn run_completion_step(
             match crate::brain::gemini_live::parse_tool_call_pub(name, &args) {
                 Ok(mut action) => {
                     // 2-pass Zoom-In Crop & Refine: for visual clicks with a target label, crop a 2x-zoomed
-                    // window around the rough (x, y) from the clean RGB frame and refine to ~1-2px accuracy.
+                    // window around the rough (x, y) from the clean RGB frame and refine to ~1-2px accuracy
+                    // (with automatic wider-crop retry if the target wasn't inside the tight crop).
                     if let (Some(cf), DesktopAction::Click { x, y, description, .. }) =
                         (clean_frame, &mut action)
                     {
@@ -527,6 +546,9 @@ async fn run_completion_step(
                             }
                         }
                     }
+                    if let DesktopAction::Click { x, y, .. } = &action {
+                        last_clicked = Some((*x, *y));
+                    }
                     debug!(tool = action_tool_name(&action), "Local VLM emitted tool call");
                     dispatched += 1;
                     let _ = ev_tx
@@ -541,26 +563,26 @@ async fn run_completion_step(
     if dispatched == 0 {
         let _ = ev_tx.send(BrainEvent::TurnComplete).await;
     }
-    dispatched
+    (dispatched, last_clicked)
 }
 
-/// Crop a local window around normalized `(norm_x, norm_y)` from the un-ruled RGB frame,
-/// upscale 2x for sharp small-icon visibility, and return `(crop_jpeg, x0_px, y0_px, crop_w, crop_h)`.
-fn build_zoom_crop_jpeg(
+/// Crop a local window of `(frac_w, frac_h)` around normalized `(norm_x, norm_y)` from the
+/// un-ruled RGB frame, scale by `zoom_scale`, and return `(crop_jpeg, x0_px, y0_px, crop_w, crop_h)`.
+fn build_zoom_crop_jpeg_scaled(
     rgb: &[u8],
     frame_w: u32,
     frame_h: u32,
     norm_x: f64,
     norm_y: f64,
+    frac_w: f64,
+    frac_h: f64,
+    zoom_scale: f64,
 ) -> Option<(Vec<u8>, u32, u32, u32, u32)> {
     if frame_w < 160 || frame_h < 120 || rgb.len() < (frame_w as usize) * (frame_h as usize) * 3 {
         return None;
     }
-    // ~16% width x ~20% height window (e.g. ~204x144 on 1280x720, equivalent to ~300x216 on 1080p)
-    let crop_w = ((frame_w as f64) * 0.16).round().clamp(160.0, 280.0) as u32;
-    let crop_h = ((frame_h as f64) * 0.20).round().clamp(120.0, 210.0) as u32;
-    let crop_w = crop_w.min(frame_w);
-    let crop_h = crop_h.min(frame_h);
+    let crop_w = ((frame_w as f64) * frac_w).round().clamp(160.0, frame_w as f64) as u32;
+    let crop_h = ((frame_h as f64) * frac_h).round().clamp(120.0, frame_h as f64) as u32;
 
     let cx = ((norm_x.clamp(0.0, 1000.0) / 1000.0) * (frame_w as f64)).round() as i32;
     let cy = ((norm_y.clamp(0.0, 1000.0) / 1000.0) * (frame_h as f64)).round() as i32;
@@ -578,9 +600,11 @@ fn build_zoom_crop_jpeg(
     }
 
     let sub_img = RgbImage::from_raw(crop_w, crop_h, sub)?;
-    let zoomed = image::imageops::resize(&sub_img, crop_w * 2, crop_h * 2, FilterType::Triangle);
+    let out_w = ((crop_w as f64) * zoom_scale).round().clamp(160.0, 768.0) as u32;
+    let out_h = ((crop_h as f64) * zoom_scale).round().clamp(120.0, 576.0) as u32;
+    let zoomed = image::imageops::resize(&sub_img, out_w, out_h, FilterType::Triangle);
 
-    let mut jpeg_bytes = Vec::with_capacity(24 * 1024);
+    let mut jpeg_bytes = Vec::with_capacity(32 * 1024);
     let mut enc = JpegEncoder::new_with_quality(&mut jpeg_bytes, 92);
     enc.encode(
         zoomed.as_raw(),
@@ -609,33 +633,58 @@ fn map_crop_norm_to_screen_norm(
     (sx, sy)
 }
 
-fn parse_refined_xy(text: &str) -> Option<(f64, f64)> {
-    let start = text.find('{')?;
-    let end = text[start..].find('}')? + start;
-    let slice = &text[start..=end];
-    let val: Value = serde_json::from_str(slice).ok()?;
-    let x = val.get("x").and_then(|v| v.as_f64())?;
-    let y = val.get("y").and_then(|v| v.as_f64())?;
+#[derive(Debug, PartialEq)]
+enum RefineParse {
+    Found(f64, f64),
+    NotFound,
+    Invalid,
+}
+
+fn parse_refine_response(text: &str) -> RefineParse {
+    let Some(start) = text.find('{') else {
+        return RefineParse::Invalid;
+    };
+    let Some(end_rel) = text[start..].find('}') else {
+        return RefineParse::Invalid;
+    };
+    let slice = &text[start..=(start + end_rel)];
+    let Ok(val) = serde_json::from_str::<Value>(slice) else {
+        return RefineParse::Invalid;
+    };
+    if val.get("found").and_then(|v| v.as_bool()) == Some(false) {
+        return RefineParse::NotFound;
+    }
+    let Some(x) = val.get("x").and_then(|v| v.as_f64()) else {
+        return RefineParse::Invalid;
+    };
+    let Some(y) = val.get("y").and_then(|v| v.as_f64()) else {
+        return RefineParse::Invalid;
+    };
     if (0.0..=1000.0).contains(&x) && (0.0..=1000.0).contains(&y) {
-        Some((x, y))
+        RefineParse::Found(x, y)
     } else {
-        None
+        RefineParse::Invalid
     }
 }
 
-async fn refine_click_with_zoom_crop(
+async fn query_crop_refine(
     client: &Client,
     endpoint: &str,
     model: &str,
     api_key: Option<&str>,
-    frame: &CleanFrame,
-    rough_x: f64,
-    rough_y: f64,
+    crop_jpeg: &[u8],
     description: &str,
-) -> Option<(f64, f64)> {
-    let (crop_jpeg, x0, y0, crop_w, crop_h) =
-        build_zoom_crop_jpeg(&frame.rgb, frame.width, frame.height, rough_x, rough_y)?;
-
+    allow_not_found: bool,
+) -> RefineParse {
+    let prompt = if allow_not_found {
+        format!(
+            "This is a zoomed-in crop. If '{description}' is visible here, return ONLY JSON {{\"x\":int,\"y\":int}} (0..1000 within this image) for its exact center. If it is NOT visible in this crop, return ONLY {{\"found\":false}}."
+        )
+    } else {
+        format!(
+            "This is a wider zoomed crop. Return ONLY JSON {{\"x\":int,\"y\":int}} (0..1000 within this image) for the exact center of: {description}."
+        )
+    };
     let body = json!({
         "model": model,
         "temperature": 0.0,
@@ -644,16 +693,11 @@ async fn refine_click_with_zoom_crop(
             {
                 "role": "user",
                 "content": [
-                    {
-                        "type": "text",
-                        "text": format!(
-                            "This is a zoomed-in crop. Return ONLY JSON {{\"x\":int,\"y\":int}} (0..1000 within this image) for the exact center of: {description}."
-                        )
-                    },
+                    { "type": "text", "text": prompt },
                     {
                         "type": "image_url",
                         "image_url": {
-                            "url": format!("data:image/jpeg;base64,{}", B64.encode(&crop_jpeg))
+                            "url": format!("data:image/jpeg;base64,{}", B64.encode(crop_jpeg))
                         }
                     }
                 ]
@@ -671,28 +715,131 @@ async fn refine_click_with_zoom_crop(
         }
     }
 
-    let resp = req.send().await.ok()?;
+    let Ok(resp) = req.send().await else {
+        return RefineParse::Invalid;
+    };
     if !resp.status().is_success() {
-        return None;
+        return RefineParse::Invalid;
     }
-    let val: Value = resp.json().await.ok()?;
-    let content = val
+    let Ok(val) = resp.json::<Value>().await else {
+        return RefineParse::Invalid;
+    };
+    let Some(content) = val
         .get("choices")
         .and_then(|c| c.get(0))
         .and_then(|c| c.get("message"))
         .and_then(|m| m.get("content"))
-        .and_then(|s| s.as_str())?;
-    let (cnx, cny) = parse_refined_xy(content)?;
-    Some(map_crop_norm_to_screen_norm(
-        cnx,
-        cny,
-        x0,
-        y0,
-        crop_w,
-        crop_h,
+        .and_then(|s| s.as_str())
+    else {
+        return RefineParse::Invalid;
+    };
+    parse_refine_response(content)
+}
+
+async fn refine_click_with_zoom_crop(
+    client: &Client,
+    endpoint: &str,
+    model: &str,
+    api_key: Option<&str>,
+    frame: &CleanFrame,
+    rough_x: f64,
+    rough_y: f64,
+    description: &str,
+) -> Option<(f64, f64)> {
+    // Stage 2a: tight ~16%x20% crop zoomed 2x (~1-2px accuracy, 0ms penalty when target is inside)
+    let (crop_jpeg, x0, y0, crop_w, crop_h) = build_zoom_crop_jpeg_scaled(
+        &frame.rgb,
         frame.width,
         frame.height,
-    ))
+        rough_x,
+        rough_y,
+        0.16,
+        0.20,
+        2.0,
+    )?;
+
+    match query_crop_refine(client, endpoint, model, api_key, &crop_jpeg, description, true).await {
+        RefineParse::Found(cnx, cny) => Some(map_crop_norm_to_screen_norm(
+            cnx,
+            cny,
+            x0,
+            y0,
+            crop_w,
+            crop_h,
+            frame.width,
+            frame.height,
+        )),
+        RefineParse::NotFound => {
+            // Stage 2b: target fell outside tight crop — expand to wider 42%x48% crop (~1.25x)
+            info!(
+                target = %description,
+                "Target not in tight zoom crop; expanding to wider 42%x48% crop"
+            );
+            let (wide_jpeg, wx0, wy0, wcw, wch) = build_zoom_crop_jpeg_scaled(
+                &frame.rgb,
+                frame.width,
+                frame.height,
+                rough_x,
+                rough_y,
+                0.42,
+                0.48,
+                1.25,
+            )?;
+            match query_crop_refine(client, endpoint, model, api_key, &wide_jpeg, description, false).await {
+                RefineParse::Found(wnx, wny) => Some(map_crop_norm_to_screen_norm(
+                    wnx,
+                    wny,
+                    wx0,
+                    wy0,
+                    wcw,
+                    wch,
+                    frame.width,
+                    frame.height,
+                )),
+                _ => None,
+            }
+        }
+        RefineParse::Invalid => None,
+    }
+}
+
+/// Stamp a high-contrast magenta '+' crosshair at `(norm_x, norm_y)` onto the outgoing follow-up
+/// JPEG (never displayed on the user's real screen) so the VLM can visually see where its last
+/// click landed and self-correct if it missed.
+fn stamp_click_crosshair_on_jpeg(jpeg: &[u8], norm_x: f64, norm_y: f64) -> Option<Vec<u8>> {
+    let mut rgb = image::load_from_memory_with_format(jpeg, ImageFormat::Jpeg)
+        .ok()?
+        .to_rgb8();
+    let (w, h) = (rgb.width() as i32, rgb.height() as i32);
+    let cx = ((norm_x.clamp(0.0, 1000.0) / 1000.0) * (w as f64)).round() as i32;
+    let cy = ((norm_y.clamp(0.0, 1000.0) / 1000.0) * (h as f64)).round() as i32;
+
+    let set_px = |img: &mut RgbImage, px: i32, py: i32, col: [u8; 3]| {
+        if px >= 0 && py >= 0 && px < w && py < h {
+            img.put_pixel(px as u32, py as u32, image::Rgb(col));
+        }
+    };
+
+    // Dark outline first for contrast on bright white web pages
+    for d in -11..=11 {
+        for t in -2..=2 {
+            set_px(&mut rgb, cx + d, cy + t, [15, 15, 25]);
+            set_px(&mut rgb, cx + t, cy + d, [15, 15, 25]);
+        }
+    }
+    // Bright magenta '+' core
+    for d in -10..=10 {
+        for t in -1..=1 {
+            set_px(&mut rgb, cx + d, cy + t, [255, 43, 214]);
+            set_px(&mut rgb, cx + t, cy + d, [255, 43, 214]);
+        }
+    }
+
+    let mut out = Vec::with_capacity(jpeg.len() + 2048);
+    let mut enc = JpegEncoder::new_with_quality(&mut out, 85);
+    enc.encode(rgb.as_raw(), rgb.width(), rgb.height(), ExtendedColorType::Rgb8)
+        .ok()?;
+    Some(out)
 }
 
 fn strip_old_images(history: &mut [Value]) {
@@ -822,20 +969,56 @@ mod tests {
     #[test]
     fn zoom_crop_maps_center_back_to_screen_coordinates() {
         let rgb = vec![128u8; 1280 * 720 * 3];
-        let (jpeg, x0, y0, cw, ch) = build_zoom_crop_jpeg(&rgb, 1280, 720, 500.0, 500.0).unwrap();
+        let (jpeg, x0, y0, cw, ch) =
+            build_zoom_crop_jpeg_scaled(&rgb, 1280, 720, 500.0, 500.0, 0.16, 0.20, 2.0).unwrap();
         assert!(!jpeg.is_empty());
         let (sx, sy) = map_crop_norm_to_screen_norm(500.0, 500.0, x0, y0, cw, ch, 1280, 720);
         assert!((sx - 500.0).abs() < 2.0, "sx={sx}");
         assert!((sy - 500.0).abs() < 2.0, "sy={sy}");
+
+        // Wider 42%x48% fallback crop also maps cleanly back to screen coordinates
+        let (wide_jpeg, wx0, wy0, wcw, wch) =
+            build_zoom_crop_jpeg_scaled(&rgb, 1280, 720, 200.0, 800.0, 0.42, 0.48, 1.25).unwrap();
+        assert!(!wide_jpeg.is_empty());
+        assert!(wcw > cw && wch > ch);
+        let (wsx, wsy) = map_crop_norm_to_screen_norm(500.0, 500.0, wx0, wy0, wcw, wch, 1280, 720);
+        assert!((wsx - 200.0).abs() < 60.0);
+        assert!((wsy - 800.0).abs() < 60.0);
     }
 
     #[test]
-    fn parses_refined_xy_from_plain_or_fenced_json() {
-        assert_eq!(parse_refined_xy(r#"{"x": 656, "y": 324}"#), Some((656.0, 324.0)));
+    fn parses_refined_xy_and_not_found_responses() {
         assert_eq!(
-            parse_refined_xy("```json\n{\"x\": 12, \"y\": 998}\n```"),
-            Some((12.0, 998.0))
+            parse_refine_response(r#"{"x": 656, "y": 324}"#),
+            RefineParse::Found(656.0, 324.0)
         );
-        assert_eq!(parse_refined_xy(r#"{"x": 1500, "y": 10}"#), None);
+        assert_eq!(
+            parse_refine_response("```json\n{\"x\": 12, \"y\": 998}\n```"),
+            RefineParse::Found(12.0, 998.0)
+        );
+        assert_eq!(
+            parse_refine_response(r#"{"found": false}"#),
+            RefineParse::NotFound
+        );
+        assert_eq!(
+            parse_refine_response(r#"{"x": 1500, "y": 10}"#),
+            RefineParse::Invalid
+        );
+    }
+
+    #[test]
+    fn stamps_magenta_crosshair_on_followup_jpeg() {
+        let img = RgbImage::from_pixel(200, 100, image::Rgb([30, 30, 30]));
+        let mut raw_jpeg = Vec::new();
+        JpegEncoder::new_with_quality(&mut raw_jpeg, 90)
+            .encode(img.as_raw(), 200, 100, ExtendedColorType::Rgb8)
+            .unwrap();
+        let stamped = stamp_click_crosshair_on_jpeg(&raw_jpeg, 500.0, 500.0).unwrap();
+        let decoded = image::load_from_memory_with_format(&stamped, ImageFormat::Jpeg)
+            .unwrap()
+            .to_rgb8();
+        let p = decoded.get_pixel(100, 50);
+        // Bright magenta has high R & B and low G
+        assert!(p[0] > 180 && p[2] > 150 && p[1] < 100, "pixel={p:?}");
     }
 }
