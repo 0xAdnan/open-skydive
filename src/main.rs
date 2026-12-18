@@ -1,17 +1,4 @@
-mod a11y;
-mod apps;
-mod brain;
-mod capture;
-mod config;
-mod engine;
-mod fastpath;
-mod overlay;
-mod portal;
-mod safety;
-mod stt_http;
-mod stt_local;
-mod triggers;
-mod voice;
+use open_skydive::{config, engine, overlay, portal, stt_local, voice};
 
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};

@@ -10,6 +10,7 @@
   "homepage": "https://github.com/0xAdnan/open-skydive",
   "scripts": {
     "start": "electron --no-sandbox .",
+    "test": "node --test test/e2e.test.cjs",
     "stage:bin": "mkdir -p resources/bin/linux-x64 && cp ../target/release/open-skydive resources/bin/linux-x64/open-skydive && chmod 755 resources/bin/linux-x64/open-skydive",
     "build:deb": "npm run stage:bin && electron-builder --linux deb --config electron-builder.yml",
     "build:appimage": "npm run stage:bin && electron-builder --linux AppImage --config electron-builder.yml",

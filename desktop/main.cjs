@@ -186,7 +186,7 @@ function startEngine(opts = {}) {
   const bin = resolveEngineBinary();
   const args = ["run"];
   if (opts.speak) args.push("--speak");
-  if (opts.voice && ["sherpa", "auto", "earlybird", "hex", "directmic", "disabled"].includes(opts.voice)) {
+  if (opts.voice && ["whisper", "sherpa", "auto", "earlybird", "hex", "directmic", "disabled"].includes(opts.voice)) {
     args.push("--voice", opts.voice);
   }
   if (opts.speed && ["deliberate", "balanced", "fast"].includes(opts.speed)) {

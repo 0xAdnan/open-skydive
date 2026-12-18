@@ -330,7 +330,16 @@ pub async fn run_session(cfg: Config) -> Result<()> {
                         }
                     }
                     VoiceEvent::Segment { text } | VoiceEvent::Final { text } => {
-                        let clean = text.trim();
+                        let Some(sanitized) = crate::fastpath::sanitize_spoken_input(&text) else {
+                            debug!(raw = %text, "Ignored pure filler / non-command chatter");
+                            if let Some(ov) = &overlay {
+                                ov.set_status(HudMood::Listening, "Ready");
+                            }
+                            fastpath.reset_utterance();
+                            last_hex_stable.clear();
+                            continue;
+                        };
+                        let clean = sanitized.trim();
                         if !clean.is_empty() {
                             println!("[Voice] {clean}");
                             safety.reset_turn_counter();
