@@ -1,5 +1,5 @@
-use crate::brain::openai_compat::validate_http_endpoint;
-use crate::hex::{VoiceControl, VoiceEvent, compute_pcm16_rms_norm_pub, spawn_mic_pcm_process_pub};
+use crate::brain::http_vlm::validate_http_endpoint;
+use crate::voice::{VoiceControl, VoiceEvent, compute_pcm16_rms_norm_pub, spawn_mic_pcm_process_pub};
 use anyhow::{Result, anyhow};
 use reqwest::Client;
 use serde_json::Value;
@@ -377,5 +377,23 @@ mod tests {
         }
         let pcm = emitted.expect("expected finalized speech PCM");
         assert!(pcm.len() >= CHUNK_BYTES * 10);
+    }
+
+    #[test]
+    fn vad_discards_brief_non_speech_click_blip() {
+        let mut vad = SpeechSegmenter::new();
+        let quiet = vec![0u8; CHUNK_BYTES];
+        let blip = vec![100u8; CHUNK_BYTES];
+
+        for _ in 0..5 {
+            let _ = vad.push(&quiet, 0.02);
+        }
+        // Only 2 loud chunks (80ms) — shorter than MIN_SPEECH_CHUNKS (200ms)
+        let _ = vad.push(&blip, 0.4);
+        let _ = vad.push(&blip, 0.4);
+        for _ in 0..(SILENCE_HANGOVER_CHUNKS + 2) {
+            let (_, done) = vad.push(&quiet, 0.015);
+            assert!(done.is_none(), "brief 80ms noise blip should be discarded");
+        }
     }
 }

@@ -315,7 +315,7 @@ impl DesktopPortal {
 
     pub async fn type_text(&self, text: &str, press_enter: bool) -> Result<()> {
         // For longer text or multi-line strings, use Wayland wl-copy (stdin) + Ctrl+V for instant entry
-        if text.chars().count() > 24 && crate::hex::which_exists("wl-copy") {
+        if text.chars().count() > 24 && crate::voice::which_exists("wl-copy") {
             if let Ok(mut child) = std::process::Command::new("wl-copy")
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::null())

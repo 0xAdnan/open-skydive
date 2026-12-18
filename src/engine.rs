@@ -1,11 +1,12 @@
 use crate::apps::AppCatalog;
-use crate::brain::gemini_live::{self, GeminiLiveHandle, action_tool_name};
-use crate::brain::openai_compat::{self, LocalBrainHandle};
+use crate::brain::http_vlm::{self, HttpVlmHandle};
+use crate::brain::realtime_ws::{self, RealtimeWsHandle};
+use crate::brain::tools::action_tool_name;
 use crate::brain::{BrainEvent, DesktopAction, NormPoint};
 use crate::capture::{CaptureControl, spawn_pipewire_capture};
 use crate::config::{BrainProvider, Config};
 use crate::fastpath::FastPathRouter;
-use crate::hex::{VoiceControl, VoiceEvent, spawn_voice_pipeline, which_exists};
+use crate::voice::{VoiceControl, VoiceEvent, spawn_voice_pipeline, which_exists};
 use crate::overlay::{Annotation, HudMood, OverlayCmd, OverlayHandle, OverlayUiEvent, spawn_overlay};
 use crate::portal::DesktopPortal;
 use crate::safety::{BudgetEvent, SafetyGuard, SafetyVerdict, redact_secrets, sanitize_typed_text};
@@ -24,15 +25,15 @@ use tracing::{debug, info, warn};
 
 #[derive(Clone)]
 enum BrainHandle {
-    Gemini(GeminiLiveHandle),
-    Local(LocalBrainHandle),
+    Realtime(RealtimeWsHandle),
+    HttpVlm(HttpVlmHandle),
 }
 
 impl BrainHandle {
     async fn send_video_frame(&self, frame: crate::capture::CapturedFrame) -> Result<()> {
         match self {
-            Self::Gemini(g) => g.send_video_frame(frame.jpeg_bytes).await,
-            Self::Local(l) => {
+            Self::Realtime(g) => g.send_video_frame(frame.jpeg_bytes).await,
+            Self::HttpVlm(l) => {
                 l.update_frame(frame.jpeg_bytes, frame.clean_rgb, frame.width, frame.height)
                     .await;
                 Ok(())
@@ -42,26 +43,26 @@ impl BrainHandle {
 
     async fn send_audio_pcm16k(&self, pcm: Vec<u8>) -> Result<()> {
         match self {
-            Self::Gemini(g) => g.send_audio_pcm16k(pcm).await,
-            Self::Local(_) => Ok(()),
+            Self::Realtime(g) => g.send_audio_pcm16k(pcm).await,
+            Self::HttpVlm(_) => Ok(()),
         }
     }
 
     fn supports_realtime_text(&self) -> bool {
-        matches!(self, Self::Gemini(_))
+        matches!(self, Self::Realtime(_))
     }
 
     async fn send_realtime_text(&self, text: String) -> Result<()> {
         match self {
-            Self::Gemini(g) => g.send_realtime_text(text).await,
-            Self::Local(_) => Ok(()),
+            Self::Realtime(g) => g.send_realtime_text(text).await,
+            Self::HttpVlm(_) => Ok(()),
         }
     }
 
     async fn send_user_turn(&self, text: String) -> Result<()> {
         match self {
-            Self::Gemini(g) => g.send_user_turn(text).await,
-            Self::Local(l) => l.send_user_turn(text).await,
+            Self::Realtime(g) => g.send_user_turn(text).await,
+            Self::HttpVlm(l) => l.send_user_turn(text).await,
         }
     }
 
@@ -72,15 +73,15 @@ impl BrainHandle {
         result: serde_json::Value,
     ) -> Result<()> {
         match self {
-            Self::Gemini(g) => g.send_tool_response(call_id, name, result).await,
-            Self::Local(l) => l.send_tool_response(call_id, name, result).await,
+            Self::Realtime(g) => g.send_tool_response(call_id, name, result).await,
+            Self::HttpVlm(l) => l.send_tool_response(call_id, name, result).await,
         }
     }
 
     async fn close(&self) {
         match self {
-            Self::Gemini(g) => g.close().await,
-            Self::Local(l) => l.close().await,
+            Self::Realtime(g) => g.close().await,
+            Self::HttpVlm(l) => l.close().await,
         }
     }
 }
@@ -121,15 +122,15 @@ pub async fn run_session(cfg: Config) -> Result<()> {
     // 2. Start live PipeWire video capture + perceptual dHash frame diffing
     let (mut frame_rx, capture_ctrl) = spawn_pipewire_capture(pw_stream, cfg.capture.clone())?;
 
-    // 3. Connect to selected Brain provider (Gemini Live WebSocket OR Local/Ollama GPU VLM)
+    // 3. Connect to selected Brain provider (Realtime WebSocket OR HTTP Vision-Language Model)
     let (brain, mut brain_rx, active_model_label) = match cfg.provider {
         BrainProvider::Gemini => {
             let api_key = cfg.resolve_gemini_api_key().ok_or_else(|| {
                 anyhow!(
-                    "No Gemini API key found. Export GEMINI_API_KEY='...' or switch to `--provider local` for Ollama/vLLM."
+                    "No API key found for realtime WebSocket provider. Set GEMINI_API_KEY or switch to `--provider local`."
                 )
             })?;
-            let (g, rx) = gemini_live::connect(
+            let (g, rx) = realtime_ws::connect(
                 &cfg.gemini,
                 &api_key,
                 &cfg.custom_instructions,
@@ -138,10 +139,10 @@ pub async fn run_session(cfg: Config) -> Result<()> {
                 screen_h,
             )
             .await?;
-            (BrainHandle::Gemini(g), rx, cfg.gemini.model.clone())
+            (BrainHandle::Realtime(g), rx, cfg.gemini.model.clone())
         }
         BrainProvider::Local => {
-            let (l, rx) = openai_compat::connect_local_brain(
+            let (l, rx) = http_vlm::connect_http_vlm(
                 cfg.local_brain.clone(),
                 cfg.custom_instructions.clone(),
                 startup_context.clone(),
@@ -149,7 +150,7 @@ pub async fn run_session(cfg: Config) -> Result<()> {
                 screen_h,
             )?;
             let lbl = format!("{} @ {}", cfg.local_brain.model, cfg.local_brain.base_url);
-            (BrainHandle::Local(l), rx, lbl)
+            (BrainHandle::HttpVlm(l), rx, lbl)
         }
     };
 

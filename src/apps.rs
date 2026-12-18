@@ -153,7 +153,7 @@ impl AppCatalog {
         };
 
         for bin in alias_bins {
-            if crate::hex::which_exists(bin) {
+            if crate::voice::which_exists(bin) {
                 std::process::Command::new(bin)
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
@@ -164,7 +164,7 @@ impl AppCatalog {
         }
 
         if let Some(app) = self.find(&key) {
-            if crate::hex::which_exists("gtk-launch") {
+            if crate::voice::which_exists("gtk-launch") {
                 let status = std::process::Command::new("gtk-launch")
                     .arg(&app.desktop_id)
                     .stdin(Stdio::null())
@@ -177,7 +177,7 @@ impl AppCatalog {
                     }
                 }
             }
-            if !app.exec_bin.is_empty() && crate::hex::which_exists(&app.exec_bin) {
+            if !app.exec_bin.is_empty() && crate::voice::which_exists(&app.exec_bin) {
                 std::process::Command::new(&app.exec_bin)
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
@@ -191,7 +191,7 @@ impl AppCatalog {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
             && !key.starts_with('.')
-            && crate::hex::which_exists(&key)
+            && crate::voice::which_exists(&key)
         {
             std::process::Command::new(&key)
                 .stdin(Stdio::null())

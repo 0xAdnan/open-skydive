@@ -239,10 +239,10 @@ pub async fn spawn_voice_pipeline(
 
     match source {
         VoiceSource::Whisper => {
-            crate::whisper::spawn_whisper_worker(whisper_url.to_string(), control, tx).await?;
+            crate::stt_http::spawn_whisper_worker(whisper_url.to_string(), control, tx).await?;
         }
         VoiceSource::Sherpa => {
-            crate::sherpa::spawn_sherpa_worker(control, tx).await?;
+            crate::stt_local::spawn_sherpa_worker(control, tx).await?;
         }
         VoiceSource::Earlybird => {
             spawn_earlybird_worker(control, tx)?;

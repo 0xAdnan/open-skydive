@@ -219,4 +219,14 @@ mod tests {
         let mut fp = FastPathRouter::new();
         assert!(fp.match_speculative("open a new tab", &apps).is_none());
     }
+
+    #[test]
+    fn never_fires_fastpath_while_defining_or_deleting_triggers() {
+        let apps = AppCatalog::scan();
+        let mut fp = FastPathRouter::new();
+        assert!(fp.match_speculative("when I snap my finger open Desktop", &apps).is_none());
+        assert!(fp.match_speculative("every time I clap mute audio", &apps).is_none());
+        assert!(fp.match_speculative("whenever I snap volume down", &apps).is_none());
+        assert!(fp.match_speculative("delete trigger for mute", &apps).is_none());
+    }
 }

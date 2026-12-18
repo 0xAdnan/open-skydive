@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
 
-pub mod gemini_live;
-pub mod openai_compat;
+pub mod grounding;
+pub mod http_vlm;
+pub mod realtime_ws;
+pub mod tools;
 
 /// Normalized coordinates in `[0, 1000]` matching Gemini's spatial grounding convention.
 /// `(0, 0)` is top-left of the captured desktop, `(1000, 1000)` is bottom-right.

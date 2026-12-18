@@ -1,13 +1,13 @@
+use crate::brain::grounding::{
+    CleanFrame, refine_click_with_zoom_crop, stamp_click_crosshair_on_jpeg,
+};
+use crate::brain::tools::{action_tool_name, parse_tool_call, tool_declarations_chat_http};
 use crate::brain::{BrainEvent, DesktopAction};
-use crate::brain::gemini_live::action_tool_name;
 use crate::config::LocalBrainConfig;
 use crate::safety::redact_secrets;
 use anyhow::{Result, anyhow};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
-use image::codecs::jpeg::JpegEncoder;
-use image::imageops::FilterType;
-use image::{ExtendedColorType, ImageFormat, RgbImage};
 use reqwest::Client;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
@@ -15,10 +15,10 @@ use std::time::Duration;
 use tokio::sync::{Notify, mpsc};
 use tracing::{debug, info, warn};
 
-/// Fully local / OpenAI-compatible vision+tool-calling brain adapter.
-/// Works 100% offline on GPU laptops with Ollama (`http://127.0.0.1:11434/v1`, e.g. `qwen3-vl:8b`),
-/// vLLM, llama.cpp server, LM Studio — or remotely over HTTPS with OpenRouter / OpenAI.
-enum LocalOutgoing {
+/// Generic HTTP chat-completions Vision-Language Model brain.
+/// Plugs into any local or SSH-tunneled server (`llama-server`, Ollama, vLLM, LM Studio)
+/// or HTTPS vision API endpoint.
+enum HttpVlmOutgoing {
     UserTurn(String),
     ToolResponse {
         call_id: String,
@@ -28,13 +28,6 @@ enum LocalOutgoing {
     Close,
 }
 
-#[derive(Clone)]
-struct CleanFrame {
-    rgb: Arc<Vec<u8>>,
-    width: u32,
-    height: u32,
-}
-
 struct SharedFrame {
     seq: u64,
     jpeg: Option<Vec<u8>>,
@@ -42,13 +35,13 @@ struct SharedFrame {
 }
 
 #[derive(Clone)]
-pub struct LocalBrainHandle {
-    tx: mpsc::Sender<LocalOutgoing>,
+pub struct HttpVlmHandle {
+    tx: mpsc::Sender<HttpVlmOutgoing>,
     frame: Arc<Mutex<SharedFrame>>,
     frame_notify: Arc<Notify>,
 }
 
-impl LocalBrainHandle {
+impl HttpVlmHandle {
     pub async fn update_frame(
         &self,
         jpeg: Vec<u8>,
@@ -70,9 +63,9 @@ impl LocalBrainHandle {
 
     pub async fn send_user_turn(&self, text: String) -> Result<()> {
         self.tx
-            .send(LocalOutgoing::UserTurn(text))
+            .send(HttpVlmOutgoing::UserTurn(text))
             .await
-            .map_err(|_| anyhow!("Local brain channel closed"))
+            .map_err(|_| anyhow!("HTTP VLM channel closed"))
     }
 
     pub async fn send_tool_response(
@@ -82,17 +75,17 @@ impl LocalBrainHandle {
         result: Value,
     ) -> Result<()> {
         self.tx
-            .send(LocalOutgoing::ToolResponse {
+            .send(HttpVlmOutgoing::ToolResponse {
                 call_id,
                 name,
                 result,
             })
             .await
-            .map_err(|_| anyhow!("Local brain channel closed"))
+            .map_err(|_| anyhow!("HTTP VLM channel closed"))
     }
 
     pub async fn close(&self) {
-        let _ = self.tx.send(LocalOutgoing::Close).await;
+        let _ = self.tx.send(HttpVlmOutgoing::Close).await;
     }
 }
 
@@ -163,16 +156,16 @@ pub fn validate_http_endpoint(base_url: &str) -> Result<()> {
     ))
 }
 
-pub fn connect_local_brain(
+pub fn connect_http_vlm(
     cfg: LocalBrainConfig,
     custom_instructions: String,
     startup_context: String,
     screen_width: u32,
     screen_height: u32,
-) -> Result<(LocalBrainHandle, mpsc::Receiver<BrainEvent>)> {
+) -> Result<(HttpVlmHandle, mpsc::Receiver<BrainEvent>)> {
     validate_http_endpoint(&cfg.base_url)?;
 
-    let (out_tx, mut out_rx) = mpsc::channel::<LocalOutgoing>(32);
+    let (out_tx, mut out_rx) = mpsc::channel::<HttpVlmOutgoing>(32);
     let (ev_tx, ev_rx) = mpsc::channel::<BrainEvent>(64);
     let shared_frame = Arc::new(Mutex::new(SharedFrame {
         seq: 0,
@@ -188,7 +181,7 @@ pub fn connect_local_brain(
     let api_key = cfg.resolve_api_key();
     let zoom_refine = cfg.zoom_refine;
 
-    info!(endpoint = %endpoint, model = %model, "Starting OpenAI-compatible / Local GPU VLM brain");
+    info!(endpoint = %endpoint, model = %model, zoom_refine, "Starting HTTP Vision-Language brain");
 
     let client = Client::builder()
         .timeout(Duration::from_secs(60))
@@ -228,8 +221,8 @@ pub fn connect_local_brain(
 
         while let Some(msg) = out_rx.recv().await {
             match msg {
-                LocalOutgoing::Close => break,
-                LocalOutgoing::UserTurn(text) => {
+                HttpVlmOutgoing::Close => break,
+                HttpVlmOutgoing::UserTurn(text) => {
                     tool_steps_in_turn = 0;
                     all_step_tools_one_shot_ok = true;
                     last_click_detail = None;
@@ -270,7 +263,11 @@ pub fn connect_local_brain(
                         api_key.as_deref(),
                         &mut history,
                         &ev_tx,
-                        if zoom_refine { latest_clean.as_ref() } else { None },
+                        if zoom_refine {
+                            latest_clean.as_ref()
+                        } else {
+                            None
+                        },
                     )
                     .await;
                     pending_tool_calls = dispatched;
@@ -279,7 +276,7 @@ pub fn connect_local_brain(
                         tool_steps_in_turn = 1;
                     }
                 }
-                LocalOutgoing::ToolResponse {
+                HttpVlmOutgoing::ToolResponse {
                     call_id,
                     name,
                     mut result,
@@ -288,15 +285,18 @@ pub fn connect_local_brain(
                     if !ok || !is_one_shot_action(&name) {
                         all_step_tools_one_shot_ok = false;
                     }
-                    // If the VLM single-clicked the exact same target again, nudge it to double-click / Return / open_file
                     if name == "click" {
-                        if let Some(detail) = result.get("detail").and_then(|d| d.as_str()).map(ToString::to_string) {
+                        if let Some(detail) = result
+                            .get("detail")
+                            .and_then(|d| d.as_str())
+                            .map(ToString::to_string)
+                        {
                             if detail.starts_with("clicked ") {
                                 if last_click_detail.as_deref() == Some(detail.as_str()) {
                                     if let Some(obj) = result.as_object_mut() {
                                         obj.insert(
                                             "hint".to_string(),
-                                            json!("You already single-clicked this exact spot. In Linux file managers a single click only selects; use click(..., double=true), press_key('Return'), or open_file instead."),
+                                            json!("You already single-clicked this exact spot. In Linux file managers a single click only selects; use double_click, press_key('Return'), or open_file instead."),
                                         );
                                     }
                                 }
@@ -314,16 +314,14 @@ pub fn connect_local_brain(
                     }));
                     pending_tool_calls = pending_tool_calls.saturating_sub(1);
                     if pending_tool_calls == 0 {
-                        // Skip redundant follow-up round-trip when a one-shot desktop action succeeded,
-                        // or when we've hit the max tool steps for a single voice turn.
-                        if all_step_tools_one_shot_ok || tool_steps_in_turn >= MAX_TOOL_STEPS_PER_TURN {
+                        if all_step_tools_one_shot_ok
+                            || tool_steps_in_turn >= MAX_TOOL_STEPS_PER_TURN
+                        {
                             let _ = ev_tx.send(BrainEvent::TurnComplete).await;
                             all_step_tools_one_shot_ok = true;
                             continue;
                         }
 
-                        // Wait briefly for a genuinely NEW desktop frame after interactive UI actions
-                        // (click/type/scroll) so the VLM sees the post-action state instead of looping on stale pixels.
                         let (new_seq, fresh_jpeg, fresh_clean) = wait_for_fresh_frame(
                             &task_frame,
                             &task_notify,
@@ -381,7 +379,11 @@ pub fn connect_local_brain(
                             api_key.as_deref(),
                             &mut history,
                             &ev_tx,
-                            if zoom_refine { fresh_clean.as_ref() } else { None },
+                            if zoom_refine {
+                                fresh_clean.as_ref()
+                            } else {
+                                None
+                            },
                         )
                         .await;
                         pending_tool_calls = dispatched;
@@ -396,7 +398,7 @@ pub fn connect_local_brain(
     });
 
     Ok((
-        LocalBrainHandle {
+        HttpVlmHandle {
             tx: out_tx,
             frame: shared_frame,
             frame_notify,
@@ -417,7 +419,7 @@ async fn run_completion_step(
     let body = json!({
         "model": model,
         "messages": history,
-        "tools": openai_tools(),
+        "tools": tool_declarations_chat_http(),
         "tool_choice": "auto",
         "temperature": 0.1,
     });
@@ -433,10 +435,10 @@ async fn run_completion_step(
         Ok(r) => r,
         Err(err) => {
             let clean = redact_secrets(&err.to_string());
-            warn!("Local VLM request failed: {clean}");
+            warn!("HTTP VLM request failed: {clean}");
             let _ = ev_tx
                 .send(BrainEvent::TextDelta(format!(
-                    "Local model unreachable ({clean}). Start Ollama/vLLM or switch to Gemini."
+                    "Model server unreachable ({clean}). Start your VLM server or check base_url."
                 )))
                 .await;
             let _ = ev_tx.send(BrainEvent::TurnComplete).await;
@@ -447,7 +449,7 @@ async fn run_completion_step(
     if !resp.status().is_success() {
         let st = resp.status();
         let err_txt = redact_secrets(&resp.text().await.unwrap_or_default());
-        warn!("Local VLM HTTP {st}: {err_txt}");
+        warn!("HTTP VLM status {st}: {err_txt}");
         let _ = ev_tx
             .send(BrainEvent::TextDelta(format!("Model error HTTP {st}")))
             .await;
@@ -512,11 +514,8 @@ async fn run_completion_step(
                 None => Value::Null,
             };
 
-            match crate::brain::gemini_live::parse_tool_call_pub(name, &args) {
+            match parse_tool_call(name, &args) {
                 Ok(mut action) => {
-                    // 2-pass Zoom-In Crop & Refine: for visual clicks with a target label, crop a 2x-zoomed
-                    // window around the rough (x, y) from the clean RGB frame and refine to ~1-2px accuracy
-                    // (with automatic wider-crop retry if the target wasn't inside the tight crop).
                     if let (Some(cf), DesktopAction::Click { x, y, description, .. }) =
                         (clean_frame, &mut action)
                     {
@@ -549,13 +548,13 @@ async fn run_completion_step(
                     if let DesktopAction::Click { x, y, .. } = &action {
                         last_clicked = Some((*x, *y));
                     }
-                    debug!(tool = action_tool_name(&action), "Local VLM emitted tool call");
+                    debug!(tool = action_tool_name(&action), "HTTP VLM emitted tool call");
                     dispatched += 1;
                     let _ = ev_tx
                         .send(BrainEvent::ToolCall { call_id, action })
                         .await;
                 }
-                Err(err) => warn!("Local VLM invalid tool call '{name}': {err}"),
+                Err(err) => warn!("HTTP VLM invalid tool call '{name}': {err}"),
             }
         }
     }
@@ -564,282 +563,6 @@ async fn run_completion_step(
         let _ = ev_tx.send(BrainEvent::TurnComplete).await;
     }
     (dispatched, last_clicked)
-}
-
-/// Crop a local window of `(frac_w, frac_h)` around normalized `(norm_x, norm_y)` from the
-/// un-ruled RGB frame, scale by `zoom_scale`, and return `(crop_jpeg, x0_px, y0_px, crop_w, crop_h)`.
-fn build_zoom_crop_jpeg_scaled(
-    rgb: &[u8],
-    frame_w: u32,
-    frame_h: u32,
-    norm_x: f64,
-    norm_y: f64,
-    frac_w: f64,
-    frac_h: f64,
-    zoom_scale: f64,
-) -> Option<(Vec<u8>, u32, u32, u32, u32)> {
-    if frame_w < 160 || frame_h < 120 || rgb.len() < (frame_w as usize) * (frame_h as usize) * 3 {
-        return None;
-    }
-    let crop_w = ((frame_w as f64) * frac_w).round().clamp(160.0, frame_w as f64) as u32;
-    let crop_h = ((frame_h as f64) * frac_h).round().clamp(120.0, frame_h as f64) as u32;
-
-    let cx = ((norm_x.clamp(0.0, 1000.0) / 1000.0) * (frame_w as f64)).round() as i32;
-    let cy = ((norm_y.clamp(0.0, 1000.0) / 1000.0) * (frame_h as f64)).round() as i32;
-    let x0 = (cx - (crop_w as i32) / 2).clamp(0, (frame_w - crop_w) as i32) as u32;
-    let y0 = (cy - (crop_h as i32) / 2).clamp(0, (frame_h - crop_h) as i32) as u32;
-
-    let mut sub = vec![0u8; (crop_w as usize) * (crop_h as usize) * 3];
-    let src_stride = (frame_w as usize) * 3;
-    let dst_stride = (crop_w as usize) * 3;
-    for row in 0..(crop_h as usize) {
-        let src_off = ((y0 as usize) + row) * src_stride + (x0 as usize) * 3;
-        let dst_off = row * dst_stride;
-        sub[dst_off..dst_off + dst_stride]
-            .copy_from_slice(&rgb[src_off..src_off + dst_stride]);
-    }
-
-    let sub_img = RgbImage::from_raw(crop_w, crop_h, sub)?;
-    let out_w = ((crop_w as f64) * zoom_scale).round().clamp(160.0, 768.0) as u32;
-    let out_h = ((crop_h as f64) * zoom_scale).round().clamp(120.0, 576.0) as u32;
-    let zoomed = image::imageops::resize(&sub_img, out_w, out_h, FilterType::Triangle);
-
-    let mut jpeg_bytes = Vec::with_capacity(32 * 1024);
-    let mut enc = JpegEncoder::new_with_quality(&mut jpeg_bytes, 92);
-    enc.encode(
-        zoomed.as_raw(),
-        zoomed.width(),
-        zoomed.height(),
-        ExtendedColorType::Rgb8,
-    )
-    .ok()?;
-    Some((jpeg_bytes, x0, y0, crop_w, crop_h))
-}
-
-fn map_crop_norm_to_screen_norm(
-    crop_nx: f64,
-    crop_ny: f64,
-    x0: u32,
-    y0: u32,
-    crop_w: u32,
-    crop_h: u32,
-    frame_w: u32,
-    frame_h: u32,
-) -> (f64, f64) {
-    let px = (x0 as f64) + (crop_nx.clamp(0.0, 1000.0) / 1000.0) * (crop_w as f64);
-    let py = (y0 as f64) + (crop_ny.clamp(0.0, 1000.0) / 1000.0) * (crop_h as f64);
-    let sx = ((px / (frame_w as f64)) * 1000.0).clamp(0.0, 1000.0);
-    let sy = ((py / (frame_h as f64)) * 1000.0).clamp(0.0, 1000.0);
-    (sx, sy)
-}
-
-#[derive(Debug, PartialEq)]
-enum RefineParse {
-    Found(f64, f64),
-    NotFound,
-    Invalid,
-}
-
-fn parse_refine_response(text: &str) -> RefineParse {
-    let Some(start) = text.find('{') else {
-        return RefineParse::Invalid;
-    };
-    let Some(end_rel) = text[start..].find('}') else {
-        return RefineParse::Invalid;
-    };
-    let slice = &text[start..=(start + end_rel)];
-    let Ok(val) = serde_json::from_str::<Value>(slice) else {
-        return RefineParse::Invalid;
-    };
-    if val.get("found").and_then(|v| v.as_bool()) == Some(false) {
-        return RefineParse::NotFound;
-    }
-    let Some(x) = val.get("x").and_then(|v| v.as_f64()) else {
-        return RefineParse::Invalid;
-    };
-    let Some(y) = val.get("y").and_then(|v| v.as_f64()) else {
-        return RefineParse::Invalid;
-    };
-    if (0.0..=1000.0).contains(&x) && (0.0..=1000.0).contains(&y) {
-        RefineParse::Found(x, y)
-    } else {
-        RefineParse::Invalid
-    }
-}
-
-async fn query_crop_refine(
-    client: &Client,
-    endpoint: &str,
-    model: &str,
-    api_key: Option<&str>,
-    crop_jpeg: &[u8],
-    description: &str,
-    allow_not_found: bool,
-) -> RefineParse {
-    let prompt = if allow_not_found {
-        format!(
-            "This is a zoomed-in crop. If '{description}' is visible here, return ONLY JSON {{\"x\":int,\"y\":int}} (0..1000 within this image) for its exact center. If it is NOT visible in this crop, return ONLY {{\"found\":false}}."
-        )
-    } else {
-        format!(
-            "This is a wider zoomed crop. Return ONLY JSON {{\"x\":int,\"y\":int}} (0..1000 within this image) for the exact center of: {description}."
-        )
-    };
-    let body = json!({
-        "model": model,
-        "temperature": 0.0,
-        "max_tokens": 32,
-        "messages": [
-            {
-                "role": "user",
-                "content": [
-                    { "type": "text", "text": prompt },
-                    {
-                        "type": "image_url",
-                        "image_url": {
-                            "url": format!("data:image/jpeg;base64,{}", B64.encode(crop_jpeg))
-                        }
-                    }
-                ]
-            }
-        ]
-    });
-
-    let mut req = client
-        .post(endpoint)
-        .timeout(Duration::from_secs(6))
-        .json(&body);
-    if let Some(k) = api_key {
-        if !k.trim().is_empty() {
-            req = req.bearer_auth(k.trim());
-        }
-    }
-
-    let Ok(resp) = req.send().await else {
-        return RefineParse::Invalid;
-    };
-    if !resp.status().is_success() {
-        return RefineParse::Invalid;
-    }
-    let Ok(val) = resp.json::<Value>().await else {
-        return RefineParse::Invalid;
-    };
-    let Some(content) = val
-        .get("choices")
-        .and_then(|c| c.get(0))
-        .and_then(|c| c.get("message"))
-        .and_then(|m| m.get("content"))
-        .and_then(|s| s.as_str())
-    else {
-        return RefineParse::Invalid;
-    };
-    parse_refine_response(content)
-}
-
-async fn refine_click_with_zoom_crop(
-    client: &Client,
-    endpoint: &str,
-    model: &str,
-    api_key: Option<&str>,
-    frame: &CleanFrame,
-    rough_x: f64,
-    rough_y: f64,
-    description: &str,
-) -> Option<(f64, f64)> {
-    // Stage 2a: tight ~16%x20% crop zoomed 2x (~1-2px accuracy, 0ms penalty when target is inside)
-    let (crop_jpeg, x0, y0, crop_w, crop_h) = build_zoom_crop_jpeg_scaled(
-        &frame.rgb,
-        frame.width,
-        frame.height,
-        rough_x,
-        rough_y,
-        0.16,
-        0.20,
-        2.0,
-    )?;
-
-    match query_crop_refine(client, endpoint, model, api_key, &crop_jpeg, description, true).await {
-        RefineParse::Found(cnx, cny) => Some(map_crop_norm_to_screen_norm(
-            cnx,
-            cny,
-            x0,
-            y0,
-            crop_w,
-            crop_h,
-            frame.width,
-            frame.height,
-        )),
-        RefineParse::NotFound => {
-            // Stage 2b: target fell outside tight crop — expand to wider 42%x48% crop (~1.25x)
-            info!(
-                target = %description,
-                "Target not in tight zoom crop; expanding to wider 42%x48% crop"
-            );
-            let (wide_jpeg, wx0, wy0, wcw, wch) = build_zoom_crop_jpeg_scaled(
-                &frame.rgb,
-                frame.width,
-                frame.height,
-                rough_x,
-                rough_y,
-                0.42,
-                0.48,
-                1.25,
-            )?;
-            match query_crop_refine(client, endpoint, model, api_key, &wide_jpeg, description, false).await {
-                RefineParse::Found(wnx, wny) => Some(map_crop_norm_to_screen_norm(
-                    wnx,
-                    wny,
-                    wx0,
-                    wy0,
-                    wcw,
-                    wch,
-                    frame.width,
-                    frame.height,
-                )),
-                _ => None,
-            }
-        }
-        RefineParse::Invalid => None,
-    }
-}
-
-/// Stamp a high-contrast magenta '+' crosshair at `(norm_x, norm_y)` onto the outgoing follow-up
-/// JPEG (never displayed on the user's real screen) so the VLM can visually see where its last
-/// click landed and self-correct if it missed.
-fn stamp_click_crosshair_on_jpeg(jpeg: &[u8], norm_x: f64, norm_y: f64) -> Option<Vec<u8>> {
-    let mut rgb = image::load_from_memory_with_format(jpeg, ImageFormat::Jpeg)
-        .ok()?
-        .to_rgb8();
-    let (w, h) = (rgb.width() as i32, rgb.height() as i32);
-    let cx = ((norm_x.clamp(0.0, 1000.0) / 1000.0) * (w as f64)).round() as i32;
-    let cy = ((norm_y.clamp(0.0, 1000.0) / 1000.0) * (h as f64)).round() as i32;
-
-    let set_px = |img: &mut RgbImage, px: i32, py: i32, col: [u8; 3]| {
-        if px >= 0 && py >= 0 && px < w && py < h {
-            img.put_pixel(px as u32, py as u32, image::Rgb(col));
-        }
-    };
-
-    // Dark outline first for contrast on bright white web pages
-    for d in -11..=11 {
-        for t in -2..=2 {
-            set_px(&mut rgb, cx + d, cy + t, [15, 15, 25]);
-            set_px(&mut rgb, cx + t, cy + d, [15, 15, 25]);
-        }
-    }
-    // Bright magenta '+' core
-    for d in -10..=10 {
-        for t in -1..=1 {
-            set_px(&mut rgb, cx + d, cy + t, [255, 43, 214]);
-            set_px(&mut rgb, cx + t, cy + d, [255, 43, 214]);
-        }
-    }
-
-    let mut out = Vec::with_capacity(jpeg.len() + 2048);
-    let mut enc = JpegEncoder::new_with_quality(&mut out, 85);
-    enc.encode(rgb.as_raw(), rgb.width(), rgb.height(), ExtendedColorType::Rgb8)
-        .ok()?;
-    Some(out)
 }
 
 fn strip_old_images(history: &mut [Value]) {
@@ -857,7 +580,9 @@ fn strip_old_images(history: &mut [Value]) {
             .iter()
             .filter_map(|p| {
                 if p.get("type").and_then(|t| t.as_str()) == Some("text") {
-                    p.get("text").and_then(|s| s.as_str()).map(ToString::to_string)
+                    p.get("text")
+                        .and_then(|s| s.as_str())
+                        .map(ToString::to_string)
                 } else {
                     None
                 }
@@ -874,50 +599,11 @@ fn trim_history(history: &mut Vec<Value>, max_non_system: usize) {
     if history.len() > max_non_system + 1 {
         let excess = history.len() - (max_non_system + 1);
         history.drain(1..=excess);
-        // Never leave an orphaned tool response or tool-call message at the start of history
         while history.len() > 2
             && history[1].get("role").and_then(|r| r.as_str()) != Some("user")
         {
             history.remove(1);
         }
-    }
-}
-
-fn openai_tools() -> Value {
-    let decls = crate::brain::gemini_live::tool_declarations_pub();
-    let arr = decls.as_array().cloned().unwrap_or_default();
-    let mapped: Vec<Value> = arr
-        .into_iter()
-        .map(|mut d| {
-            // Convert Gemini uppercase schema types (OBJECT/STRING/NUMBER/INTEGER/BOOLEAN) to JSON Schema lowercase
-            if let Some(params) = d.get_mut("parameters") {
-                lowercase_schema_types(params);
-            }
-            json!({
-                "type": "function",
-                "function": d
-            })
-        })
-        .collect();
-    Value::Array(mapped)
-}
-
-fn lowercase_schema_types(v: &mut Value) {
-    match v {
-        Value::Object(map) => {
-            if let Some(Value::String(t)) = map.get_mut("type") {
-                *t = t.to_lowercase();
-            }
-            for val in map.values_mut() {
-                lowercase_schema_types(val);
-            }
-        }
-        Value::Array(arr) => {
-            for val in arr.iter_mut() {
-                lowercase_schema_types(val);
-            }
-        }
-        _ => {}
     }
 }
 
@@ -929,7 +615,7 @@ mod tests {
     fn rejects_remote_plaintext_http_endpoint() {
         assert!(validate_http_endpoint("http://remote.example.com/v1").is_err());
         assert!(validate_http_endpoint("http://127.0.0.1:11434/v1").is_ok());
-        assert!(validate_http_endpoint("https://openrouter.ai/api/v1").is_ok());
+        assert!(validate_http_endpoint("https://api.example.com/v1").is_ok());
     }
 
     #[test]
@@ -967,58 +653,13 @@ mod tests {
     }
 
     #[test]
-    fn zoom_crop_maps_center_back_to_screen_coordinates() {
-        let rgb = vec![128u8; 1280 * 720 * 3];
-        let (jpeg, x0, y0, cw, ch) =
-            build_zoom_crop_jpeg_scaled(&rgb, 1280, 720, 500.0, 500.0, 0.16, 0.20, 2.0).unwrap();
-        assert!(!jpeg.is_empty());
-        let (sx, sy) = map_crop_norm_to_screen_norm(500.0, 500.0, x0, y0, cw, ch, 1280, 720);
-        assert!((sx - 500.0).abs() < 2.0, "sx={sx}");
-        assert!((sy - 500.0).abs() < 2.0, "sy={sy}");
-
-        // Wider 42%x48% fallback crop also maps cleanly back to screen coordinates
-        let (wide_jpeg, wx0, wy0, wcw, wch) =
-            build_zoom_crop_jpeg_scaled(&rgb, 1280, 720, 200.0, 800.0, 0.42, 0.48, 1.25).unwrap();
-        assert!(!wide_jpeg.is_empty());
-        assert!(wcw > cw && wch > ch);
-        let (wsx, wsy) = map_crop_norm_to_screen_norm(500.0, 500.0, wx0, wy0, wcw, wch, 1280, 720);
-        assert!((wsx - 200.0).abs() < 60.0);
-        assert!((wsy - 800.0).abs() < 60.0);
-    }
-
-    #[test]
-    fn parses_refined_xy_and_not_found_responses() {
-        assert_eq!(
-            parse_refine_response(r#"{"x": 656, "y": 324}"#),
-            RefineParse::Found(656.0, 324.0)
-        );
-        assert_eq!(
-            parse_refine_response("```json\n{\"x\": 12, \"y\": 998}\n```"),
-            RefineParse::Found(12.0, 998.0)
-        );
-        assert_eq!(
-            parse_refine_response(r#"{"found": false}"#),
-            RefineParse::NotFound
-        );
-        assert_eq!(
-            parse_refine_response(r#"{"x": 1500, "y": 10}"#),
-            RefineParse::Invalid
-        );
-    }
-
-    #[test]
-    fn stamps_magenta_crosshair_on_followup_jpeg() {
-        let img = RgbImage::from_pixel(200, 100, image::Rgb([30, 30, 30]));
-        let mut raw_jpeg = Vec::new();
-        JpegEncoder::new_with_quality(&mut raw_jpeg, 90)
-            .encode(img.as_raw(), 200, 100, ExtendedColorType::Rgb8)
-            .unwrap();
-        let stamped = stamp_click_crosshair_on_jpeg(&raw_jpeg, 500.0, 500.0).unwrap();
-        let decoded = image::load_from_memory_with_format(&stamped, ImageFormat::Jpeg)
-            .unwrap()
-            .to_rgb8();
-        let p = decoded.get_pixel(100, 50);
-        // Bright magenta has high R & B and low G
-        assert!(p[0] > 180 && p[2] > 150 && p[1] < 100, "pixel={p:?}");
+    fn one_shot_action_classification_matches_interactive_vs_direct_tools() {
+        assert!(is_one_shot_action("open_file"));
+        assert!(is_one_shot_action("show_desktop"));
+        assert!(is_one_shot_action("add_trigger"));
+        assert!(is_one_shot_action("remove_trigger"));
+        assert!(!is_one_shot_action("click"));
+        assert!(!is_one_shot_action("type_text"));
+        assert!(!is_one_shot_action("list_windows"));
     }
 }

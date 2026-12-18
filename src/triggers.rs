@@ -469,4 +469,73 @@ mod tests {
         assert!(det.process_chunk(&pcm, t0, false).is_none());
         assert!(det.process_chunk(&pcm, t0 + Duration::from_millis(40), false).is_none());
     }
+
+    #[test]
+    fn detects_double_snap_within_window_and_builds_rich_actions() {
+        let mut det = AcousticDetector::new();
+        let t0 = Instant::now();
+        let quiet = make_pcm_from_f32(&vec![0.005; 640]);
+        assert!(det.process_chunk(&quiet, t0, true).is_none());
+
+        let mut snap_samples = vec![0.005f32; 640];
+        for i in 100..210 {
+            let env = (-(i as f32 - 100.0) / 18.0).exp();
+            snap_samples[i] = 0.65 * env * ((i as f32) * 1.4).sin();
+        }
+        let snap_pcm = make_pcm_from_f32(&snap_samples);
+
+        // First snap held when double-snap rule exists
+        assert!(det.process_chunk(&snap_pcm, t0 + Duration::from_millis(40), true).is_none());
+        // Quiet gap clears prev_chunk_loud
+        assert!(det.process_chunk(&quiet, t0 + Duration::from_millis(120), true).is_none());
+        // Second snap within 90..550ms fires DoubleSnap
+        let hit = det.process_chunk(&snap_pcm, t0 + Duration::from_millis(260), true);
+        assert_eq!(hit, Some(AcousticGesture::DoubleSnap));
+
+        // Rich trigger action builders
+        assert!(matches!(
+            build_trigger_action("volume_change", "-15").unwrap(),
+            DesktopAction::VolumeChange { delta_percent: -15 }
+        ));
+        assert!(matches!(
+            build_trigger_action("volume_mute", "true").unwrap(),
+            DesktopAction::VolumeMute { mute: true }
+        ));
+        assert!(matches!(
+            build_trigger_action("open_file", "Desktop/demo.mp4").unwrap(),
+            DesktopAction::OpenFile { .. }
+        ));
+    }
+
+    #[test]
+    fn phrase_trigger_skips_rule_definition_and_matches_normal_speech() {
+        let mut store = TriggerStore {
+            rules: vec![TriggerRule {
+                id: "phrase_1".to_string(),
+                kind: TriggerKind::Phrase,
+                phrase: Some("focus mode".to_string()),
+                label: "Mute audio".to_string(),
+                action: DesktopAction::VolumeMute { mute: true },
+            }],
+            last_phrase_fired: None,
+        };
+        assert!(store.match_phrase("when I say focus mode mute audio").is_none());
+        assert!(store.match_phrase("every time I say focus mode mute").is_none());
+        let hit = store.match_phrase("activate focus mode now");
+        assert!(hit.is_some());
+        // Cooldown prevents immediate double-fire
+        assert!(store.match_phrase("focus mode").is_none());
+    }
+
+    #[test]
+    fn acoustic_detector_runs_under_one_millisecond_per_chunk() {
+        let mut det = AcousticDetector::new();
+        let pcm = make_pcm_from_f32(&vec![0.01; 640]);
+        let t0 = Instant::now();
+        for i in 0..100 {
+            let _ = det.process_chunk(&pcm, t0 + Duration::from_millis(i * 40), true);
+        }
+        let elapsed_ms = t0.elapsed().as_millis();
+        assert!(elapsed_ms < 100, "100 chunks (4s audio) took {elapsed_ms}ms");
+    }
 }

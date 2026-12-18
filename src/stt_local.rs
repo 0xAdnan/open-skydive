@@ -1,5 +1,5 @@
 use crate::config::Config;
-use crate::hex::{VoiceControl, VoiceEvent, compute_pcm16_rms_norm_pub, spawn_mic_pcm_process_pub};
+use crate::voice::{VoiceControl, VoiceEvent, compute_pcm16_rms_norm_pub, spawn_mic_pcm_process_pub};
 use anyhow::{Context, Result, anyhow};
 use reqwest::Client;
 use sherpa_onnx::{OnlineRecognizer, OnlineRecognizerConfig};

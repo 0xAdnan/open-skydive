@@ -402,4 +402,30 @@ mod tests {
         assert_eq!(w, 1280);
         assert_eq!(h, 720);
     }
+
+    #[test]
+    fn coordinate_ruler_preserves_top_tab_bar_and_draws_bottom_labels() {
+        let mut rgb = vec![30u8; 1280 * 720 * 3];
+        let t0 = Instant::now();
+        overlay_coordinate_ruler(&mut rgb, 1280, 720);
+        let elapsed_ms = t0.elapsed().as_millis();
+        // Top-edge pixel near x=120, y=6 should NOT be overwritten by a dark badge (keeps browser tab bar clear)
+        let top_idx = (6 * 1280 + 120) * 3;
+        assert_eq!(rgb[top_idx], 30);
+        // Bottom-edge badge at x=128 (step 1 = 100), y=712 should differ from background
+        let bot_idx = (712 * 1280 + 128) * 3;
+        assert_ne!(rgb[bot_idx], 30);
+        assert!(elapsed_ms < 250, "ruler overlay took {elapsed_ms}ms");
+    }
+
+    #[test]
+    fn dhash_runs_fast_on_1280x720_frame() {
+        let frame = vec![90u8; 1280 * 720 * 3];
+        let t0 = Instant::now();
+        for _ in 0..50 {
+            let _ = compute_dhash_rgb(&frame, 1280, 720);
+        }
+        let elapsed_ms = t0.elapsed().as_millis();
+        assert!(elapsed_ms < 50, "50 dHashes took {elapsed_ms}ms");
+    }
 }

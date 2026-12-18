@@ -5,13 +5,13 @@ mod capture;
 mod config;
 mod engine;
 mod fastpath;
-mod hex;
 mod overlay;
 mod portal;
 mod safety;
-mod sherpa;
+mod stt_http;
+mod stt_local;
 mod triggers;
-mod whisper;
+mod voice;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
@@ -209,7 +209,7 @@ async fn main() -> Result<()> {
             run_overlay_demo(seconds).await?;
         }
         Commands::HexStatus => {
-            let status = hex::detect_hex_status().await;
+            let status = voice::detect_hex_status().await;
             println!("Discovery path : {}", status.discovery_path.display());
             println!("Hex running    : {}", status.running);
             println!("Live /streams  : {}", status.streams_supported);
@@ -223,8 +223,8 @@ async fn main() -> Result<()> {
             run_setup()?;
         }
         Commands::DownloadStt => {
-            let paths = sherpa::ensure_model_downloaded().await?;
-            let _rec = sherpa::build_recognizer(&paths)?;
+            let paths = stt_local::ensure_model_downloaded().await?;
+            let _rec = stt_local::build_recognizer(&paths)?;
             println!(
                 "Sherpa-ONNX local CPU streaming model verified and ready at {}",
                 paths.dir.display()
@@ -255,7 +255,7 @@ fn run_setup() -> Result<()> {
     println!("[1/4] Config ready (0600): {}", cfg_path.display());
 
     // Enable GNOME toolkit accessibility (needed for AT-SPI semantic inspection)
-    if hex::which_exists("gsettings") {
+    if voice::which_exists("gsettings") {
         let _ = std::process::Command::new("gsettings")
             .args([
                 "set",
@@ -276,7 +276,7 @@ fn run_setup() -> Result<()> {
         std::fs::create_dir_all(&ext_dir)?;
         std::fs::write(ext_dir.join("metadata.json"), EXT_METADATA)?;
         std::fs::write(ext_dir.join("extension.js"), EXT_JS)?;
-        if hex::which_exists("gnome-extensions") {
+        if voice::which_exists("gnome-extensions") {
             let _ = std::process::Command::new("gnome-extensions")
                 .args(["enable", "open-skydive@open-skydive.org"])
                 .status();
@@ -315,16 +315,16 @@ async fn run_doctor() -> Result<()> {
     }
 
     // Check GStreamer + pipewiresrc
-    let gst_ok = hex::which_exists("gst-launch-1.0");
+    let gst_ok = voice::which_exists("gst-launch-1.0");
     println!(
         "[Capture]   {} — gst-launch-1.0 (PipeWire live video)",
         if gst_ok { "OK" } else { "MISSING (install gstreamer1.0-tools gstreamer1.0-pipewire)" }
     );
 
     // Check mic tools
-    let mic_tool = if hex::which_exists("pw-record") {
+    let mic_tool = if voice::which_exists("pw-record") {
         "OK — pw-record (PipeWire native 16kHz PCM)"
-    } else if hex::which_exists("parec") {
+    } else if voice::which_exists("parec") {
         "OK — parec (PulseAudio compat 16kHz PCM)"
     } else {
         "MISSING — install pipewire-audio-client-libraries or pulseaudio-utils"
@@ -332,7 +332,7 @@ async fn run_doctor() -> Result<()> {
     println!("[Mic]       {mic_tool}");
 
     // Check Hex local streaming STT
-    let hex_st = hex::detect_hex_status().await;
+    let hex_st = voice::detect_hex_status().await;
     println!(
         "[Hex STT]   {} — {}",
         if hex_st.streams_supported { "OK" } else { "OPTIONAL" },
