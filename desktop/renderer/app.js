@@ -10,8 +10,6 @@ const api = {
   doctor: () => invoke("system_doctor"),
   setup: () => invoke("system_setup"),
   resetPortal: () => invoke("system_reset_portal"),
-  hexStatus: () => invoke("hex_status"),
-  hexStart: () => invoke("hex_start"),
   readConfig: () => invoke("config_read"),
   saveConfig: (patch) => invoke("config_save", { patch }),
   listTriggers: () => invoke("triggers_list"),
@@ -23,15 +21,14 @@ const api = {
 const logBox = document.getElementById("log-box");
 const toggleBtn = document.getElementById("toggle-btn");
 const brandDot = document.getElementById("brand-dot");
-const hexPill = document.getElementById("hex-pill");
-const optSpeak = document.getElementById("opt-speak");
+const voicePill = document.getElementById("voice-pill");
 
 let running = false;
 
 function appendLog(line) {
   const div = document.createElement("div");
   div.className = "log-line";
-  if (line.includes("[Heard]") || line.includes("[Voice]") || line.includes("[Hex Voice]")) div.classList.add("heard");
+  if (line.includes("[Voice]")) div.classList.add("heard");
   else if (line.includes("[Trigger")) div.classList.add("trigger");
   else if (line.includes("[Action ERR]") || line.includes("WARN") || line.includes("Error")) div.classList.add("err");
   else if (line.includes("[Action") || line.includes("[FastPath]")) div.classList.add("action");
@@ -64,7 +61,7 @@ toggleBtn.addEventListener("click", async () => {
     await api.stop();
   } else {
     appendLog("Starting Open Skydive live session…");
-    await api.start({ speak: optSpeak.checked });
+    await api.start({});
   }
 });
 
@@ -81,25 +78,29 @@ document.getElementById("prompt-form").addEventListener("submit", async (e) => {
 
 async function loadConfig() {
   const cfg = await api.readConfig();
-  document.getElementById("cfg-provider").value = cfg.provider || "local";
   document.getElementById("cfg-local-url").value = cfg.local_base_url || "http://127.0.0.1:11434/v1";
   document.getElementById("cfg-model").value = cfg.model || "qwen3-vl:8b-instruct";
-  document.getElementById("cfg-voice").value = cfg.voice_source || "whisper";
+  document.getElementById("cfg-voice").value = cfg.voice_source || "sherpa";
   document.getElementById("cfg-whisper-url").value = cfg.whisper_url || "http://127.0.0.1:11436/inference";
   document.getElementById("cfg-speed").value = cfg.action_speed || "balanced";
   document.getElementById("cfg-zoom-refine").checked = cfg.zoom_refine !== false;
   document.getElementById("cfg-instructions").value = cfg.custom_instructions || "";
-  optSpeak.checked = Boolean(cfg.play_audio_replies);
   document.getElementById("key-status").textContent = cfg.api_key_configured
     ? `(configured …${cfg.api_key_suffix})`
-    : "(not set)";
+    : "(optional)";
+  voicePill.textContent =
+    cfg.voice_source === "whisper"
+      ? "Voice: Whisper GPU"
+      : cfg.voice_source === "sherpa"
+      ? "Voice: Sherpa CPU"
+      : "Voice: Text Only";
+  voicePill.classList.toggle("ok", cfg.voice_source !== "disabled");
 }
 
 document.getElementById("settings-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const keyInput = document.getElementById("cfg-api-key");
   const patch = {
-    provider: document.getElementById("cfg-provider").value,
     local_base_url: document.getElementById("cfg-local-url").value.trim(),
     model: document.getElementById("cfg-model").value.trim(),
     voice_source: document.getElementById("cfg-voice").value,
@@ -107,7 +108,6 @@ document.getElementById("settings-form").addEventListener("submit", async (e) =>
     zoom_refine: document.getElementById("cfg-zoom-refine").checked,
     action_speed: document.getElementById("cfg-speed").value,
     custom_instructions: document.getElementById("cfg-instructions").value,
-    play_audio_replies: optSpeak.checked,
   };
   if (keyInput.value.trim()) {
     patch.api_key = keyInput.value.trim();
@@ -159,25 +159,10 @@ async function loadDoctor() {
   out.textContent = "Running diagnostics…";
   const res = await api.doctor();
   out.textContent = (res.stdout || res.stderr || res.error || "").trim();
-  refreshHexPill();
-}
-
-async function refreshHexPill() {
-  const res = await api.hexStatus();
-  const ok = (res.stdout || "").includes("Live /streams  : true");
-  hexPill.textContent = ok ? "Voice: Hex /streams" : "Voice: Whisper / Local";
-  hexPill.classList.toggle("ok", ok);
 }
 
 document.getElementById("refresh-triggers-btn").addEventListener("click", loadTriggers);
 document.getElementById("refresh-doctor-btn").addEventListener("click", loadDoctor);
-document.getElementById("start-hex-btn").addEventListener("click", async () => {
-  const out = document.getElementById("doctor-out");
-  out.textContent = "Starting Hex background service…";
-  const res = await api.hexStart();
-  out.textContent = `${res.stdout}\n${res.stderr}`.trim() || "Started Hex";
-  setTimeout(loadDoctor, 1500);
-});
 document.getElementById("run-setup-btn").addEventListener("click", async () => {
   const out = document.getElementById("doctor-out");
   out.textContent = "Running Linux setup…";
@@ -196,5 +181,4 @@ api.onLog((d) => appendLog(d.line));
   const st = await api.status();
   setRunning(st.running);
   await loadConfig();
-  await refreshHexPill();
 })();

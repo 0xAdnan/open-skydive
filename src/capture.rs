@@ -14,7 +14,7 @@ use tokio::process::Command;
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
-/// A JPEG-encoded desktop frame ready to stream to Gemini Live, plus the clean un-ruled RGB buffer
+/// A JPEG-encoded desktop frame ready for the vision model, plus the clean un-ruled RGB buffer
 /// used for high-precision 2-pass zoomed click refinement.
 #[allow(dead_code)]
 #[derive(Debug, Clone)]

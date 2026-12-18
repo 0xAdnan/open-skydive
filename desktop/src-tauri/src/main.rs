@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, State};
 
 #[derive(Default)]
 struct EngineHandle {
@@ -23,8 +23,6 @@ struct AppState {
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct StartOpts {
-    #[serde(default)]
-    speak: bool,
     #[serde(default)]
     voice: Option<String>,
     #[serde(default)]
@@ -96,14 +94,8 @@ fn engine_start(
 
     let bin = core::resolve_engine_binary();
     let mut args = vec!["run".to_string()];
-    if opts.speak {
-        args.push("--speak".to_string());
-    }
     if let Some(v) = opts.voice {
-        if matches!(
-            v.as_str(),
-            "whisper" | "sherpa" | "auto" | "earlybird" | "hex" | "directmic" | "disabled"
-        ) {
+        if matches!(v.as_str(), "whisper" | "sherpa" | "disabled") {
             args.push("--voice".to_string());
             args.push(v);
         }
@@ -270,21 +262,6 @@ fn system_reset_portal() -> CmdResult {
 }
 
 #[tauri::command]
-fn hex_status() -> CmdResult {
-    let bin = core::resolve_engine_binary();
-    core::exec_binary(&bin, &["hex-status"])
-}
-
-#[tauri::command]
-fn hex_start() -> CmdResult {
-    let target = dirs::home_dir()
-        .map(|h| h.join(".local").join("bin").join("hex"))
-        .filter(|p| p.is_file())
-        .unwrap_or_else(|| std::path::PathBuf::from("hex"));
-    core::exec_binary(&target, &["start"])
-}
-
-#[tauri::command]
 fn config_read() -> ConfigView {
     core::read_config_view()
 }
@@ -318,8 +295,6 @@ fn main() {
             system_doctor,
             system_setup,
             system_reset_portal,
-            hex_status,
-            hex_start,
             config_read,
             config_save,
             triggers_list,

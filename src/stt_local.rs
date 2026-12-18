@@ -116,7 +116,7 @@ pub fn build_recognizer(paths: &SherpaModelPaths) -> Result<OnlineRecognizer> {
         .ok_or_else(|| anyhow!("Failed to initialize embedded Sherpa-ONNX OnlineRecognizer"))
 }
 
-/// Spawn fully embedded local streaming speech-to-text on CPU (zero Python, zero Hex, zero GPU).
+/// Spawn fully embedded local streaming speech-to-text on CPU (zero Python, zero GPU).
 /// Streams 40ms PCM chunks from PipeWire/PulseAudio, emits live partial text word-by-word,
 /// forwards local PCM to our acoustic snap/clap detector, and emits finalized utterances on pause.
 pub async fn spawn_sherpa_worker(

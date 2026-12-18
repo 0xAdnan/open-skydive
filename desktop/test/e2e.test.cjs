@@ -35,7 +35,7 @@ test("Tauri v2 IPC contract: every frontend invoke() has a registered #[tauri::c
       .filter(Boolean)
   );
 
-  assert.ok(invoked.length >= 10, `expected >=10 Tauri commands, got ${invoked.length}`);
+  assert.ok(invoked.length >= 9, `expected >=9 Tauri commands, got ${invoked.length}`);
   for (const cmd of invoked) {
     assert.ok(
       registered.has(cmd),

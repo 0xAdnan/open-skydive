@@ -2,10 +2,9 @@ use serde::{Deserialize, Serialize};
 
 pub mod grounding;
 pub mod http_vlm;
-pub mod realtime_ws;
 pub mod tools;
 
-/// Normalized coordinates in `[0, 1000]` matching Gemini's spatial grounding convention.
+/// Normalized coordinates in `[0, 1000]`.
 /// `(0, 0)` is top-left of the captured desktop, `(1000, 1000)` is bottom-right.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct NormPoint {
@@ -321,20 +320,13 @@ impl DesktopAction {
 #[derive(Debug, Clone)]
 pub enum BrainEvent {
     Ready,
-    InputTranscriptDelta(String),
     TextDelta(String),
-    AudioPcm24k(Vec<u8>),
     ToolCall {
         call_id: String,
         action: DesktopAction,
     },
-    Interrupted,
     TurnComplete,
-    GoAway {
-        reason: String,
-    },
     Usage {
         total_tokens: u64,
     },
-    Error(String),
 }

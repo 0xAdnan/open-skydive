@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0B1222" />
+      <stop offset="55%" stop-color="#111D35" />
+      <stop offset="100%" stop-color="#162849" />
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="46%" r="48%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.28" />
+      <stop offset="65%" stop-color="#6366F1" stop-opacity="0.08" />
+      <stop offset="100%" stop-color="#0B1222" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="cursorGrad" x1="15%" y1="10%" x2="85%" y2="90%">
+      <stop offset="0%" stop-color="#E0F7FF" />
+      <stop offset="35%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#6366F1" />
+    </linearGradient>
+    <linearGradient id="ringGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.95" />
+      <stop offset="100%" stop-color="#818CF8" stop-opacity="0.55" />
+    </linearGradient>
+    <linearGradient id="rim" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#7DD3FC" stop-opacity="0.45" />
+      <stop offset="50%" stop-color="#38BDF8" stop-opacity="0.14" />
+      <stop offset="100%" stop-color="#818CF8" stop-opacity="0.35" />
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded squircle app icon base -->
+  <rect x="24" y="24" width="464" height="464" rx="112" ry="112" fill="url(#bg)" />
+  <rect x="24" y="24" width="464" height="464" rx="112" ry="112" fill="url(#glow)" />
+  <rect x="28" y="28" width="456" height="456" rx="108" ry="108" fill="none" stroke="url(#rim)" stroke-width="5" />
+
+  <!-- Subtle precision target ring + tick marks -->
+  <circle cx="256" cy="256" r="144" fill="none" stroke="url(#ringGrad)" stroke-width="6" stroke-dasharray="18 14" opacity="0.65" />
+  <circle cx="256" cy="256" r="102" fill="none" stroke="#38BDF8" stroke-width="3" opacity="0.28" />
+
+  <!-- Precision reticle ticks (N/S/E/W) -->
+  <line x1="256" y1="86" x2="256" y2="114" stroke="#7DD3FC" stroke-width="6" stroke-linecap="round" opacity="0.85" />
+  <line x1="256" y1="398" x2="256" y2="426" stroke="#7DD3FC" stroke-width="6" stroke-linecap="round" opacity="0.85" />
+  <line x1="86" y1="256" x2="114" y2="256" stroke="#7DD3FC" stroke-width="6" stroke-linecap="round" opacity="0.85" />
+  <line x1="398" y1="256" x2="426" y2="256" stroke="#7DD3FC" stroke-width="6" stroke-linecap="round" opacity="0.85" />
+
+  <!-- Voice / acoustic wave arcs (top-right) -->
+  <path d="M 326 146 A 54 54 0 0 1 366 186" fill="none" stroke="#38BDF8" stroke-width="9" stroke-linecap="round" opacity="0.9" />
+  <path d="M 342 114 A 86 86 0 0 1 398 170" fill="none" stroke="#818CF8" stroke-width="8" stroke-linecap="round" opacity="0.7" />
+
+  <!-- Bold gliding skydiver / pointer cursor -->
+  <path d="M 176 154 L 352 248 L 270 272 L 246 354 Z" fill="url(#cursorGrad)" stroke="#F0F9FF" stroke-width="6" stroke-linejoin="round" />
+
+  <!-- Crisp inner center dot -->
+  <circle cx="176" cy="154" r="10" fill="#F0F9FF" />
+</svg>

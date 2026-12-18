@@ -1,90 +1,26 @@
 use crate::apps::AppCatalog;
 use crate::brain::http_vlm::{self, HttpVlmHandle};
-use crate::brain::realtime_ws::{self, RealtimeWsHandle};
 use crate::brain::tools::action_tool_name;
 use crate::brain::{BrainEvent, DesktopAction, NormPoint};
 use crate::capture::{CaptureControl, spawn_pipewire_capture};
-use crate::config::{BrainProvider, Config};
+use crate::config::Config;
 use crate::fastpath::FastPathRouter;
-use crate::voice::{VoiceControl, VoiceEvent, spawn_voice_pipeline, which_exists};
 use crate::overlay::{Annotation, HudMood, OverlayCmd, OverlayHandle, OverlayUiEvent, spawn_overlay};
 use crate::portal::DesktopPortal;
 use crate::safety::{BudgetEvent, SafetyGuard, SafetyVerdict, redact_secrets, sanitize_typed_text};
 use crate::triggers::{
     AcousticDetector, TriggerKind, TriggerRule, TriggerStore, build_trigger_action,
 };
+use crate::voice::{VoiceControl, VoiceEvent, spawn_voice_pipeline, which_exists};
 use anyhow::{Result, anyhow};
 use serde_json::json;
 use std::collections::HashMap;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
-
-#[derive(Clone)]
-enum BrainHandle {
-    Realtime(RealtimeWsHandle),
-    HttpVlm(HttpVlmHandle),
-}
-
-impl BrainHandle {
-    async fn send_video_frame(&self, frame: crate::capture::CapturedFrame) -> Result<()> {
-        match self {
-            Self::Realtime(g) => g.send_video_frame(frame.jpeg_bytes).await,
-            Self::HttpVlm(l) => {
-                l.update_frame(frame.jpeg_bytes, frame.clean_rgb, frame.width, frame.height)
-                    .await;
-                Ok(())
-            }
-        }
-    }
-
-    async fn send_audio_pcm16k(&self, pcm: Vec<u8>) -> Result<()> {
-        match self {
-            Self::Realtime(g) => g.send_audio_pcm16k(pcm).await,
-            Self::HttpVlm(_) => Ok(()),
-        }
-    }
-
-    fn supports_realtime_text(&self) -> bool {
-        matches!(self, Self::Realtime(_))
-    }
-
-    async fn send_realtime_text(&self, text: String) -> Result<()> {
-        match self {
-            Self::Realtime(g) => g.send_realtime_text(text).await,
-            Self::HttpVlm(_) => Ok(()),
-        }
-    }
-
-    async fn send_user_turn(&self, text: String) -> Result<()> {
-        match self {
-            Self::Realtime(g) => g.send_user_turn(text).await,
-            Self::HttpVlm(l) => l.send_user_turn(text).await,
-        }
-    }
-
-    async fn send_tool_response(
-        &self,
-        call_id: String,
-        name: String,
-        result: serde_json::Value,
-    ) -> Result<()> {
-        match self {
-            Self::Realtime(g) => g.send_tool_response(call_id, name, result).await,
-            Self::HttpVlm(l) => l.send_tool_response(call_id, name, result).await,
-        }
-    }
-
-    async fn close(&self) {
-        match self {
-            Self::Realtime(g) => g.close().await,
-            Self::HttpVlm(l) => l.close().await,
-        }
-    }
-}
 
 struct PendingConfirm {
     call_id: String,
@@ -122,37 +58,15 @@ pub async fn run_session(cfg: Config) -> Result<()> {
     // 2. Start live PipeWire video capture + perceptual dHash frame diffing
     let (mut frame_rx, capture_ctrl) = spawn_pipewire_capture(pw_stream, cfg.capture.clone())?;
 
-    // 3. Connect to selected Brain provider (Realtime WebSocket OR HTTP Vision-Language Model)
-    let (brain, mut brain_rx, active_model_label) = match cfg.provider {
-        BrainProvider::Gemini => {
-            let api_key = cfg.resolve_gemini_api_key().ok_or_else(|| {
-                anyhow!(
-                    "No API key found for realtime WebSocket provider. Set GEMINI_API_KEY or switch to `--provider local`."
-                )
-            })?;
-            let (g, rx) = realtime_ws::connect(
-                &cfg.gemini,
-                &api_key,
-                &cfg.custom_instructions,
-                &startup_context,
-                screen_w,
-                screen_h,
-            )
-            .await?;
-            (BrainHandle::Realtime(g), rx, cfg.gemini.model.clone())
-        }
-        BrainProvider::Local => {
-            let (l, rx) = http_vlm::connect_http_vlm(
-                cfg.local_brain.clone(),
-                cfg.custom_instructions.clone(),
-                startup_context.clone(),
-                screen_w,
-                screen_h,
-            )?;
-            let lbl = format!("{} @ {}", cfg.local_brain.model, cfg.local_brain.base_url);
-            (BrainHandle::HttpVlm(l), rx, lbl)
-        }
-    };
+    // 3. Connect HTTP Vision-Language Model brain
+    let (brain, mut brain_rx) = http_vlm::connect_http_vlm(
+        cfg.local_brain.clone(),
+        cfg.custom_instructions.clone(),
+        startup_context.clone(),
+        screen_w,
+        screen_h,
+    )?;
+    let active_model_label = format!("{} @ {}", cfg.local_brain.model, cfg.local_brain.base_url);
 
     // 4. Spawn transparent click-through overlay + floating top-center command pill
     let (overlay, mut ui_rx) = if cfg.overlay.enabled {
@@ -167,24 +81,18 @@ pub async fn run_session(cfg: Config) -> Result<()> {
         (None, None)
     };
 
-    // 5. Start voice pipeline (Whisper GPU, Sherpa CPU, Hex /streams, or Direct PipeWire mic)
+    // 5. Start voice pipeline (Whisper HTTP GPU or embedded CPU Sherpa)
     let voice_ctrl = VoiceControl::new(false);
-    let mut voice_rx = match spawn_voice_pipeline(cfg.voice_source, &cfg.whisper_url, voice_ctrl.clone()).await {
-        Ok(rx) => Some(rx),
-        Err(err) => {
-            warn!("Voice pipeline unavailable ({err}); continuing with keyboard input");
-            None
-        }
-    };
+    let mut voice_rx =
+        match spawn_voice_pipeline(cfg.voice_source, &cfg.whisper_url, voice_ctrl.clone()).await {
+            Ok(rx) => Some(rx),
+            Err(err) => {
+                warn!("Voice pipeline unavailable ({err}); continuing with keyboard input");
+                None
+            }
+        };
 
-    // 6. Optional audio playback worker for Gemini Live 24 kHz PCM replies
-    let audio_player = if cfg.gemini.play_audio_replies {
-        spawn_audio_player_24k()
-    } else {
-        None
-    };
-
-    // 7. Interactive stdin line reader (lets users type prompts or y/n confirmations in terminal too)
+    // 6. Interactive stdin line reader (lets users type prompts or y/n confirmations in terminal too)
     let (stdin_tx, mut stdin_rx) = mpsc::channel::<String>(16);
     tokio::spawn(async move {
         let mut lines = BufReader::new(tokio::io::stdin()).lines();
@@ -198,11 +106,8 @@ pub async fn run_session(cfg: Config) -> Result<()> {
     let mut safety = SafetyGuard::new(cfg.safety.clone(), cfg.budget.clone());
     let mut pending_confirm: Option<PendingConfirm> = None;
     let mut acting = false;
-    let mut last_hex_stable = String::new();
-    let mut heard_buf = String::new();
     let mut turn_reply_buf = String::new();
     let mut last_agent_action_at = Instant::now() - Duration::from_secs(60);
-    let mut last_audio_reply_at = Instant::now() - Duration::from_secs(60);
     let mut recent_actions: HashMap<String, Instant> = HashMap::new();
 
     if let Some(ov) = &overlay {
@@ -269,13 +174,12 @@ pub async fn run_session(cfg: Config) -> Result<()> {
                     }
                 }
                 debug!(seq = frame.seq, bytes = frame.jpeg_bytes.len(), diff = frame.diff_bits, "Streaming desktop frame");
-                if let Err(err) = brain.send_video_frame(frame).await {
-                    warn!("Frame send failed: {}", redact_secrets(&err.to_string()));
-                    break;
-                }
+                brain
+                    .update_frame(frame.jpeg_bytes, frame.clean_rgb, frame.width, frame.height)
+                    .await;
             }
 
-            // Voice input (Hex local streaming STT or Direct Mic PCM)
+            // Voice input (Whisper HTTP GPU or embedded CPU Sherpa)
             maybe_voice = recv_opt(&mut voice_rx) => {
                 let Some(ev) = maybe_voice else {
                     voice_rx = None;
@@ -294,9 +198,8 @@ pub async fn run_session(cfg: Config) -> Result<()> {
                     VoiceEvent::Partial { stable, tentative } => {
                         let combined = format!("{stable}{tentative}");
                         if let Some(ov) = &overlay {
-                            ov.send(OverlayCmd::SetTranscriptPreview(combined.clone()));
+                            ov.send(OverlayCmd::SetTranscriptPreview(combined));
                         }
-                        // Speculative fast-path: fire obvious local commands mid-sentence!
                         if let Some((fp_label, fp_action)) =
                             fastpath.match_speculative(&stable, &app_catalog)
                         {
@@ -315,28 +218,14 @@ pub async fn run_session(cfg: Config) -> Result<()> {
                             )
                             .await;
                         }
-                        // Stream newly committed stable words into Gemini Live (only for realtime streaming brains;
-                        // local HTTP brains receive the complete utterance on Segment/Final).
-                        if brain.supports_realtime_text()
-                            && stable.len() > last_hex_stable.len()
-                            && stable.starts_with(&last_hex_stable)
-                        {
-                            let delta = stable[last_hex_stable.len()..].trim().to_string();
-                            if !delta.is_empty() {
-                                capture_ctrl.force_next_frame();
-                                let _ = brain.send_realtime_text(delta).await;
-                            }
-                            last_hex_stable = stable;
-                        }
                     }
-                    VoiceEvent::Segment { text } | VoiceEvent::Final { text } => {
+                    VoiceEvent::Segment { text } => {
                         let Some(sanitized) = crate::fastpath::sanitize_spoken_input(&text) else {
                             debug!(raw = %text, "Ignored pure filler / non-command chatter");
                             if let Some(ov) = &overlay {
                                 ov.set_status(HudMood::Listening, "Ready");
                             }
                             fastpath.reset_utterance();
-                            last_hex_stable.clear();
                             continue;
                         };
                         let clean = sanitized.trim();
@@ -374,7 +263,6 @@ pub async fn run_session(cfg: Config) -> Result<()> {
                                     ),
                                 }
                                 fastpath.reset_utterance();
-                                last_hex_stable.clear();
                                 continue;
                             }
 
@@ -413,87 +301,19 @@ pub async fn run_session(cfg: Config) -> Result<()> {
                             }
                             fastpath.reset_utterance();
                             if handled_by_fastpath {
-                                last_hex_stable.clear();
                                 continue;
                             }
-                            let to_send = if brain.supports_realtime_text()
-                                && !last_hex_stable.is_empty()
-                                && clean.starts_with(&last_hex_stable)
-                            {
-                                clean[last_hex_stable.len()..].trim().to_string()
-                            } else {
-                                clean.to_string()
-                            };
-                            last_hex_stable.clear();
-                            if !to_send.is_empty() {
-                                turn_reply_buf.clear();
-                                if let Some(ov) = &overlay {
-                                    ov.set_status(HudMood::Acting, format!("Thinking: {to_send}"));
-                                }
-                                let _ = brain.send_user_turn(to_send).await;
-                            }
-                        }
-                    }
-                    VoiceEvent::RawAudioPcm16k { pcm, rms_norm } => {
-                        // Local <50us acoustic gesture detector (finger snap / double snap / clap)
-                        let now = Instant::now();
-                        if triggers.has_acoustic_rules() {
-                            if let Some(gesture) = acoustic_detector.process_chunk(
-                                &pcm,
-                                now,
-                                triggers.has_double_snap_rule(),
-                            ) {
-                                if let Some(rule) = triggers.match_acoustic(gesture) {
-                                    println!("\n[Trigger FIRED: {gesture:?}] {}", rule.label);
-                                    if let Some(ov) = &overlay {
-                                        ov.set_status(
-                                            HudMood::Acting,
-                                            format!("{gesture:?} → {}", rule.label),
-                                        );
-                                    }
-                                    match execute_action(
-                                        &mut portal,
-                                        &app_catalog,
-                                        &mut triggers,
-                                        &mut safety,
-                                        overlay.as_ref(),
-                                        &capture_ctrl,
-                                        &rule.action,
-                                    )
-                                    .await
-                                    {
-                                        Ok(detail) => println!("[Trigger OK] {detail}"),
-                                        Err(err) => println!(
-                                            "[Trigger ERR] {}",
-                                            redact_secrets(&err.to_string())
-                                        ),
-                                    }
-                                    continue;
-                                }
-                            }
-                        }
-
-                        // Echo suppression when --speak is playing Gemini audio on laptop speakers
-                        if audio_player.is_some()
-                            && last_audio_reply_at.elapsed() < Duration::from_millis(350)
-                        {
+                            turn_reply_buf.clear();
                             if let Some(ov) = &overlay {
-                                ov.send(OverlayCmd::SetMicLevel(0.0));
+                                ov.set_status(HudMood::Acting, format!("Thinking: {clean}"));
                             }
-                            continue;
+                            let _ = brain.send_user_turn(clean.to_string()).await;
                         }
-
-                        if let Some(ov) = &overlay {
-                            ov.send(OverlayCmd::SetMicLevel(rms_norm));
-                        }
-                        let _ = brain.send_audio_pcm16k(pcm).await;
                     }
                     VoiceEvent::LocalAcousticPcm { pcm, rms_norm } => {
                         if let Some(ov) = &overlay {
                             ov.send(OverlayCmd::SetMicLevel(rms_norm));
                         }
-                        // Run local <50us acoustic gesture detector (snap/double-snap/clap) in 40ms slices
-                        // without uploading raw audio to the cloud (Hex handles STT locally!).
                         if triggers.has_acoustic_rules() {
                             let now = Instant::now();
                             for slice in pcm.chunks(1280) {
@@ -546,54 +366,17 @@ pub async fn run_session(cfg: Config) -> Result<()> {
                 }
             }
 
-            // Gemini Live responses & tool calls
+            // VLM responses & tool calls
             maybe_brain = brain_rx.recv() => {
                 let Some(ev) = maybe_brain else {
-                    info!("Gemini Live stream closed");
+                    info!("VLM brain channel closed");
                     break;
                 };
                 match ev {
                     BrainEvent::Ready => {
                         capture_ctrl.force_next_frame();
                     }
-                    BrainEvent::InputTranscriptDelta(text) => {
-                        heard_buf.push_str(&text);
-                        if heard_buf.len() > 140 {
-                            let tail: String = heard_buf.chars().rev().take(90).collect::<String>().chars().rev().collect();
-                            heard_buf = tail;
-                        }
-                        print!("\r[Heard] {}   ", heard_buf.trim());
-                        let _ = std::io::Write::flush(&mut std::io::stdout());
-                        if let Some(ov) = &overlay {
-                            ov.send(OverlayCmd::SetTranscriptPreview(format!("Heard: {}", heard_buf.trim())));
-                        }
-                        // Check custom spoken phrase triggers immediately
-                        if let Some(rule) = triggers.match_phrase(&heard_buf) {
-                            println!("\n[Phrase Trigger FIRED] {}", rule.label);
-                            if let Some(ov) = &overlay {
-                                ov.set_status(HudMood::Acting, format!("Trigger → {}", rule.label));
-                            }
-                            match execute_action(
-                                &mut portal,
-                                &app_catalog,
-                                &mut triggers,
-                                &mut safety,
-                                overlay.as_ref(),
-                                &capture_ctrl,
-                                &rule.action,
-                            )
-                            .await
-                            {
-                                Ok(detail) => println!("[Trigger OK] {detail}"),
-                                Err(err) => println!("[Trigger ERR] {}", redact_secrets(&err.to_string())),
-                            }
-                        }
-                    }
                     BrainEvent::TextDelta(text) => {
-                        if !heard_buf.is_empty() {
-                            println!();
-                            heard_buf.clear();
-                        }
                         print!("{text}");
                         let _ = std::io::Write::flush(&mut std::io::stdout());
                         if !turn_reply_buf.is_empty() && !text.starts_with(' ') {
@@ -605,20 +388,6 @@ pub async fn run_session(cfg: Config) -> Result<()> {
                                 if acting { HudMood::Acting } else { HudMood::Listening },
                                 turn_reply_buf.trim(),
                             );
-                        }
-                    }
-                    BrainEvent::AudioPcm24k(pcm) => {
-                        if let Some(player) = &audio_player {
-                            last_audio_reply_at = Instant::now();
-                            let _ = player.try_send(pcm);
-                        }
-                    }
-                    BrainEvent::Interrupted => {
-                        acting = false;
-                        turn_reply_buf.clear();
-                        safety.clear_synthetic_cursor();
-                        if let Some(ov) = &overlay {
-                            ov.set_status(HudMood::Listening, "Interrupted — listening");
                         }
                     }
                     BrainEvent::TurnComplete => {
@@ -638,18 +407,8 @@ pub async fn run_session(cfg: Config) -> Result<()> {
                         }
                         turn_reply_buf.clear();
                     }
-                    BrainEvent::GoAway { reason } => {
-                        warn!("Gemini Live GoAway received ({reason}) — session nearing 10m connection window");
-                        if let Some(ov) = &overlay {
-                            ov.set_status(HudMood::Paused, format!("Server reconnect soon ({reason})"));
-                        }
-                    }
                     BrainEvent::Usage { total_tokens } => {
                         safety.record_tokens(total_tokens);
-                    }
-                    BrainEvent::Error(err) => {
-                        warn!("Gemini Live error: {}", redact_secrets(&err));
-                        break;
                     }
                     BrainEvent::ToolCall { call_id, action } => {
                         let label = action.short_label();
@@ -811,9 +570,6 @@ pub async fn run_session(cfg: Config) -> Result<()> {
                                 if let Some(ov) = &overlay {
                                     ov.set_status(HudMood::Paused, "You took control — paused");
                                 }
-                                let _ = brain.send_realtime_text(
-                                    "[System: The user moved their mouse to take over control. Pause desktop actions until the user instructs you again.]".to_string()
-                                ).await;
                             }
                         }
                     }
@@ -887,7 +643,7 @@ async fn handle_confirm_decision(
     app_catalog: &AppCatalog,
     triggers: &mut TriggerStore,
     safety: &mut SafetyGuard,
-    brain: &BrainHandle,
+    brain: &HttpVlmHandle,
     overlay: Option<&OverlayHandle>,
     capture_ctrl: &CaptureControl,
     voice_ctrl: &VoiceControl,
@@ -1622,51 +1378,6 @@ fn open_linux_url(raw: &str) -> Result<()> {
         .stderr(Stdio::null())
         .spawn()?;
     Ok(())
-}
-
-/// Optional 24 kHz mono s16le PCM playback via `paplay --raw` or `aplay -t raw` for spoken replies.
-fn spawn_audio_player_24k() -> Option<mpsc::Sender<Vec<u8>>> {
-    let mut child = if which_exists("paplay") {
-        Command::new("paplay")
-            .args([
-                "--raw",
-                "--rate=24000",
-                "--channels=1",
-                "--format=s16le",
-                "--latency-msec=40",
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .ok()?
-    } else if which_exists("aplay") {
-        Command::new("aplay")
-            .args(["-q", "-t", "raw", "-f", "S16_LE", "-r", "24000", "-c", "1"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .ok()?
-    } else {
-        warn!("Neither paplay nor aplay found for --speak audio playback");
-        return None;
-    };
-
-    info!("Spoken audio reply playback active (24 kHz PCM)");
-    let mut stdin = child.stdin.take()?;
-    let (tx, mut rx) = mpsc::channel::<Vec<u8>>(64);
-    tokio::spawn(async move {
-        while let Some(pcm) = rx.recv().await {
-            if stdin.write_all(&pcm).await.is_err() {
-                break;
-            }
-        }
-        let _ = child.kill().await;
-    });
-    Some(tx)
 }
 
 async fn recv_opt<T>(rx: &mut Option<mpsc::Receiver<T>>) -> Option<T> {

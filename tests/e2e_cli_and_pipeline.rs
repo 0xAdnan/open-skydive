@@ -86,11 +86,12 @@ fn e2e_cli_subcommands_and_secure_config_init() {
     std::fs::create_dir_all(&cfg_home).unwrap();
     std::fs::create_dir_all(&data_home).unwrap();
 
-    // 1. --help lists all expected flags including --voice whisper and --whisper-url
+    // 1. --help lists all expected flags including --base-url, --model, --voice, --whisper-url
     let help = Command::new(bin).args(["run", "--help"]).output().unwrap();
     assert!(help.status.success());
     let help_txt = String::from_utf8_lossy(&help.stdout);
-    assert!(help_txt.contains("--provider"));
+    assert!(help_txt.contains("--base-url"));
+    assert!(help_txt.contains("--model"));
     assert!(help_txt.contains("--voice"));
     assert!(help_txt.contains("--whisper-url"));
 

@@ -1,201 +1,201 @@
-# Open Skydive
+<p align="center"><img src="docs/logo.png" width="128" alt="Open Skydive logo"></p>
 
-**Talk to your Linux desktop. It sees your screen and acts in real time.**  
-Open-source, local-first voice + live-video AI co-pilot for Linux (Wayland & X11).
+<h1 align="center">Open Skydive</h1>
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Platform: Linux](https://img.shields.io/badge/Platform-Linux%20Wayland%20%7C%20X11-111827.svg)](#install)
-[![Rust + Tauri v2](https://img.shields.io/badge/Built%20with-Rust%20%2B%20Tauri%20v2-0a7aff.svg)](#architecture)
+<p align="center"><b>Talk to your Linux desktop. It sees your screen and acts in real time.</b></p>
 
-- **Plug in any Vision-Language Model:** Runs 100% locally or over an encrypted SSH tunnel with any chat-completions VLM (`llama-server`, Ollama, vLLM — e.g. `qwen3-vl:8b-instruct` or `qwen3-vl:30b-a3b-instruct`), or with a realtime multimodal WebSocket backend.
-- **Pixel-accurate clicking on any app:** Combines a non-obscuring 50-unit coordinate ruler, Linux AT-SPI2 UI control grounding, and **2-pass zoomed crop-and-refine** (`1.3 px` average error on 14–18 px icons, with `{"found": false}` wider-crop fallback and magenta `+` follow-up click feedback).
-- **On-the-fly acoustic & phrase triggers:** Teach finger snap, double-snap, clap, or spoken phrase macros by voice — executed locally in **<40 ms** without waiting on any LLM.
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="MIT License"></a>
+  <img src="https://img.shields.io/badge/Linux-Wayland%20%7C%20X11-111827.svg" alt="Linux Wayland and X11">
+  <img src="https://img.shields.io/badge/Built%20with-Rust%20%2B%20Tauri%20v2-0a7aff.svg" alt="Rust + Tauri v2">
+</p>
 
----
+100% open-source, local-first voice + live-screen AI co-pilot for Linux. Plug in your own local or remote GPU Vision-Language Model (`llama-server`, Ollama, or vLLM) and speech backend (GPU Whisper or embedded CPU Sherpa) — no cloud lock-in, no subscriptions.
 
-## Things you can say
-
-| Say | What happens |
-| --- | --- |
-| *"Open Brave"* · *"Open Files"* · *"Open Settings"* | Launches any installed APT, Snap, Flatpak, or user `.desktop` app directly (indexed once at startup) |
-| *"Open Desktop"* · *"Show desktop"* | Opens your folder directly or hides open windows cleanly (`super+d`) |
-| *"Play demo.mp4 on my desktop"* | Opens videos, audio, PDFs, or images under `~` via `open_file` (or `double_click`) |
-| *"Close this tab"* · *"Turn the volume down"* · *"Mute"* | Uses zero-error shortcuts (`ctrl+w`) and PipeWire audio fast-path (<20 ms local) |
-| *"Close the other Brave window, keep my lectures"* | Uses the GNOME Window Bridge (`list_windows` → `close_window`) so only the target window closes |
-| *"Circle the search bar and add a note"* | Draws click-through highlights, arrows, boxes, and notes directly over any app |
-| *"When I snap my finger, close the tab"* | Saves an on-device <40 ms acoustic trigger (`snap`, `double_snap`, `clap`, or `phrase`) to `triggers.json` |
-| *"When I clap, mute"* · *"When I snap, pause"* | Triggers PipeWire mute, volume, media play/pause (`space`), hotkeys, apps, URLs, or files instantly |
+- **Instant local fast-path (<20 ms):** Filters filler words (*"um"*, *"uh"*, *"hmm"*) and executes common commands (*open app/folder*, *close/new tab*, *show desktop*, *pause*, *volume/mute*) locally without waiting on any LLM.
+- **Pixel-accurate clicking (~1.3 px avg error):** Combines a non-obscuring 50-unit coordinate ruler, Linux AT-SPI2 UI inspection, and **2-pass zoomed crop-and-refine** with wider-crop fallback and follow-up click feedback.
+- **On-the-fly acoustic & phrase triggers (<40 ms):** Say *"When I snap my finger, close the tab"* or *"When I clap, mute"* — detected purely on your CPU via DSP and saved to `triggers.json`.
+- **Unprivileged & private:** Uses Linux XDG Desktop Portals (`RemoteDesktop` + `ScreenCast`), keeps all screen frames and mic audio strictly in memory, and refuses plaintext HTTP to non-loopback hosts.
 
 ---
 
-## Architecture
+## Step-by-Step Setup
 
-```text
-your voice ──► Whisper HTTP GPU (--voice whisper)      ──► On-the-Fly Triggers (<40 ms DSP)
-               or Embedded Sherpa CPU (--voice sherpa) ──► Speculative Fast-Path (<20 ms)
-               or Direct Mic / Hex / Earlybird         ──► HTTP VLM (llama-server / Ollama / vLLM)
-                                                           + 2-Pass Zoom-Crop Click Grounding
-live desktop ─► PipeWire + dHash + 50-unit Ruler       ──► + Linux AT-SPI2 Active Window Controls
-                + Clean RGB Frame Buffer               ──► XDG RemoteDesktop Portal + 60 FPS HUD
-```
+### Step 1 — Install Linux requirements & build Open Skydive
 
-### Codebase modules
-
-| Module | Responsibility |
-| --- | --- |
-| `src/main.rs` | CLI (`run`, `doctor`, `setup`, `download-stt`, `overlay-demo`, `config`) |
-| `src/engine.rs` | Main async session loop, action executor, GNOME Window Bridge, safe `open_file` / `open_folder` |
-| `src/brain/http_vlm.rs` | Generic HTTP chat-completions Vision-Language brain (`llama-server`, Ollama, vLLM, HTTPS APIs) |
-| `src/brain/grounding.rs` | 2-pass zoomed crop-and-refine (`16%×20% @ 2×` + `42%×48%` fallback) and magenta `+` follow-up marker |
-| `src/brain/realtime_ws.rs` | Bidirectional TLS WebSocket multimodal streaming brain |
-| `src/brain/tools.rs` | Unified tool declarations (JSON Schema & realtime) and typed action parser |
-| `src/capture.rs` | PipeWire GStreamer capture, 64-bit dHash frame diffing, non-obscuring 50-unit coordinate ruler |
-| `src/a11y.rs` | Linux AT-SPI2 active window & visible clickable UI control inspector (`@x,y` centers) |
-| `src/voice.rs` | Unified voice pipeline router, PipeWire/PulseAudio 16 kHz mic capture, RMS meter |
-| `src/stt_http.rs` | HTTP Whisper (`whisper-server`) client with adaptive noise-floor VAD & hallucination filtering |
-| `src/stt_local.rs` | Embedded CPU streaming STT (Sherpa-ONNX `Zipformer-EN-20M` int8, zero Python/GPU) |
-| `src/triggers.rs` | Pure-Rust <50 µs acoustic DSP detector (`snap`, `double_snap`, `clap`) & spoken `phrase` store |
-| `src/fastpath.rs` | <20 ms speculative local router for obvious app/folder/volume/clear commands |
-| `src/portal.rs` | Unprivileged XDG `RemoteDesktop` + `ScreenCast` portal (evdev + X11 keysym input) |
-| `src/overlay.rs` | Pure-Rust 60 FPS frosted command capsule & click-through annotation layer |
-| `src/safety.rs` | Secret redaction, destructive command guardrails, human mouse-takeover yield, frame budget |
-
----
-
-## Measured Performance & Click Accuracy
-
-Benchmarked on `1920×1080` Linux desktop frames with a self-hosted GPU (`qwen3-vl:30b-a3b-instruct` via CUDA `llama-server --parallel 2` + `whisper-server` `large-v3-turbo-q8_0`, tunneled over SSH):
-
-| Stage | Measured latency | Notes |
-| --- | --- | --- |
-| Acoustic snap / clap trigger (`src/triggers.rs`) | **<40 ms** | Pure-Rust DSP on local CPU, zero network/model call |
-| Local fast-path (`src/fastpath.rs`) | **<20 ms** | App launch, folders, PipeWire volume/mute |
-| Whisper Large-v3-Turbo (`--voice whisper`) | **~175 ms** | Over encrypted SSH tunnel, GPU `q8_0` |
-| Vision + tool call (`--provider local`, CUDA) | **~0.72 s** | `1024–1280px` desktop frame + native tool call |
-| 2-pass zoomed click refine (`src/brain/grounding.rs`) | **+250–290 ms** | Only runs on visual `click` / `double_click` / `right_click` |
-
-### Visual Click Precision (6 tiny 14–18 px UI icons on `1920×1080`)
-
-| Grounding method | Hit rate | Avg pixel error |
-| --- | --- | --- |
-| 1-pass full frame (`1280×720`) | 4 / 6 (67%) | 10.3 px |
-| 2-pass crop (`320×240` @ 1×) | 5 / 6 (83%) | 4.1 px |
-| **2-pass zoomed crop (`256×192` @ 2×)** | **6 / 6 (100%)** | **1.3 px** |
-| Wider-crop recovery (Pass 1 deliberately 220 px off) | Recovered via `{"found":false}` → `42%×48%` | **2.2 px** |
-
----
-
-## Install
-
-### Build from source (zero C `-dev` headers needed)
+Requires Rust `1.89+`, PipeWire (`pw-record` or `parec`), and GStreamer PipeWire capture:
 
 ```bash
+# Ubuntu / Debian
+sudo apt update && sudo apt install -y \
+  gstreamer1.0-tools gstreamer1.0-pipewire pipewire-audio-client-libraries xdg-desktop-portal
+
 git clone https://github.com/0xAdnan/open-skydive.git
 cd open-skydive
 cargo build --release
-./target/release/open-skydive setup
+./target/release/open-skydive doctor
 ```
 
-*(Optional: build the lightweight **Tauri v2** desktop control center — ~10 MB native WebKitGTK binary instead of Electron: `sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev && cd desktop && npm install && npm run build`.)*
-
-### Debian / Ubuntu
-
-```bash
-curl -fsSL https://apt.0x-adnan.com/open-skydive.gpg | sudo gpg --batch --yes --dearmor -o /usr/share/keyrings/open-skydive.gpg &&
-echo "deb [signed-by=/usr/share/keyrings/open-skydive.gpg] https://apt.0x-adnan.com stable main" | sudo tee /etc/apt/sources.list.d/open-skydive.list &&
-sudo apt update && sudo apt install open-skydive
-```
-
-Or download a `.deb` / `.AppImage` from [GitHub Releases](https://github.com/0xAdnan/open-skydive/releases/latest).
+*(Optional GNOME integration — enables accessibility & window bridge: `./target/release/open-skydive setup`.)*
 
 ---
 
-## Quick start (plug in your own model)
+### Step 2 — Start your Vision-Language Model (pick one)
 
-### Option A: Self-hosted GPU VLM + Whisper (100% private, $0 API cost)
+Open Skydive works with any chat-completions vision+tool-calling server.
 
-Run any OpenAI-compatible vision+tool-calling server (`llama-server`, Ollama, or vLLM) and optional `whisper-server` locally or on a remote GPU server behind an encrypted loopback SSH tunnel:
+#### Option A: Ollama (easiest — 2 commands)
 
 ```bash
-# Optional: forward a remote GPU host securely over SSH (both sides bound to 127.0.0.1 only)
+# 8B (~6.2 GB disk, ~10 GB VRAM — great for 12–16 GB GPUs)
+ollama pull qwen3-vl:8b-instruct
+
+# OR 30B MoE (~20 GB disk, ~24 GB VRAM — 3B active params, fast & sharp on 24–48 GB GPUs)
+ollama pull qwen3-vl:30b-a3b-instruct
+
+# OR 32B dense (~21 GB disk, ~26 GB VRAM)
+ollama pull qwen3-vl:32b-instruct
+```
+
+Ollama serves at `http://127.0.0.1:11434/v1` automatically.
+
+#### Option B: `llama-server` with CUDA (fastest on NVIDIA GPUs)
+
+```bash
+# 1. Build llama-server with CUDA (set architecture for your GPU, e.g. 86 for RTX 30xx/A40, 89 for RTX 40xx)
+git clone --depth 1 https://github.com/ggml-org/llama.cpp.git
+cd llama.cpp
+cmake -B build -DGGML_CUDA=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target llama-server -j
+
+# 2. Download a Qwen3-VL GGUF + matching mmproj vision projector (example: 30B-A3B Q4_K_M, ~19.6 GB total)
+huggingface-cli download unsloth/Qwen3-VL-30B-A3B-Instruct-GGUF \
+  Qwen3-VL-30B-A3B-Instruct-Q4_K_M.gguf mmproj-F16.gguf --local-dir ~/models/qwen3-vl
+
+# 3. Serve on loopback (use --parallel 2 so 2-pass zoom-refine keeps a separate KV cache slot)
+./build/bin/llama-server \
+  --model ~/models/qwen3-vl/Qwen3-VL-30B-A3B-Instruct-Q4_K_M.gguf \
+  --mmproj ~/models/qwen3-vl/mmproj-F16.gguf \
+  --alias qwen3-vl:30b-a3b-instruct \
+  --host 127.0.0.1 --port 11434 \
+  --ctx-size 32768 --parallel 2 --n-gpu-layers 99 \
+  --flash-attn on --jinja --cache-reuse 256 --image-max-tokens 1280
+```
+
+---
+
+### Step 3 — Choose your Voice Engine (pick one)
+
+#### Option A: Embedded CPU Sherpa-ONNX (zero GPU, 1 command)
+
+```bash
+./target/release/open-skydive download-stt
+```
+
+#### Option B: GPU Whisper Large-v3-Turbo (`~834 MB`, ~175 ms, highest accuracy)
+
+```bash
+# 1. Build whisper-server (add -DGGML_CUDA=ON for NVIDIA GPU)
+git clone --depth 1 https://github.com/ggml-org/whisper.cpp.git
+cd whisper.cpp
+cmake -B build -DGGML_CUDA=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target whisper-server -j
+
+# 2. Download Large-v3-Turbo quantized weights (~834 MB)
+huggingface-cli download ggerganov/whisper.cpp ggml-large-v3-turbo-q8_0.bin --local-dir ~/models
+
+# 3. Serve on loopback
+./build/bin/whisper-server \
+  --model ~/models/ggml-large-v3-turbo-q8_0.bin \
+  --host 127.0.0.1 --port 11436 --language en --flash-attn
+```
+
+*(You can also skip voice completely with `--voice disabled` and type in the floating top capsule.)*
+
+---
+
+### Step 4 — Run Open Skydive
+
+**If your GPU is on a remote server**, forward its loopback ports securely over SSH first (nothing exposed to LAN/internet):
+
+```bash
 ssh -f -N -o ServerAliveInterval=30 \
   -L 127.0.0.1:11435:127.0.0.1:11434 \
   -L 127.0.0.1:11436:127.0.0.1:11436 \
   user@your-gpu-host
+```
 
-# Launch Open Skydive against your VLM + Whisper endpoints
-open-skydive run \
-  --provider local \
+**Run via CLI:**
+
+```bash
+# With local Ollama + embedded CPU Sherpa
+./target/release/open-skydive run \
+  --base-url http://127.0.0.1:11434/v1 \
+  --model qwen3-vl:8b-instruct \
+  --voice sherpa
+
+# Or with CUDA llama-server + GPU Whisper (local or SSH-tunneled)
+./target/release/open-skydive run \
   --base-url http://127.0.0.1:11435/v1 \
   --model qwen3-vl:30b-a3b-instruct \
   --voice whisper \
   --whisper-url http://127.0.0.1:11436/inference
 ```
 
-*(Tip: when using `llama-server`, pass `--parallel 2 --flash-attn on --jinja --cache-reuse 256` so the main conversation and 2-pass zoom-refine calls keep separate KV cache slots.)*
+To avoid passing flags every time, run `./target/release/open-skydive config init` and edit `~/.config/open-skydive/config.toml` (`0600`), then simply run `./target/release/open-skydive run`.
 
-### Option B: Local Ollama + Embedded CPU Sherpa STT (no Whisper server needed)
-
-```bash
-ollama pull qwen3-vl:8b-instruct
-open-skydive download-stt
-open-skydive run --provider local --model qwen3-vl:8b-instruct --voice sherpa
-```
-
-### Option C: Realtime Cloud WebSocket (zero local GPU needed)
+**Or run the Tauri v2 Desktop App (~10 MB native WebKitGTK UI):**
 
 ```bash
-export GEMINI_API_KEY="your-key"
-open-skydive run --provider gemini --voice directmic
+sudo apt install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+cd desktop
+npm install
+npm run dev        # or `npm run build:deb` for a .deb installer
 ```
-
-*(Add `--speak` if you want spoken voice replies out loud; by default Open Skydive acts silently and shows concise status in the frosted capsule.)*
 
 ---
 
-## Configuration (`~/.config/open-skydive/config.toml`)
+## Things you can say
 
-Generate a documented `0600` config file with:
-
-```bash
-open-skydive config init
-```
-
-Key options:
-- `provider = "local"` (`"local"` or `"gemini"`)
-- `voice_source = "whisper"` (`"whisper"`, `"sherpa"`, `"directmic"`, `"auto"`, `"hex"`, `"earlybird"`, `"disabled"`)
-- `whisper_url = "http://127.0.0.1:11436/inference"`
-- `[local_brain]`: `base_url`, `model`, `zoom_refine = true`
-
----
-
-## Controls & Testing
-
-| Control | Action |
+| Command | Action |
 | --- | --- |
-| **Click capsule** | Type a command directly (`Enter` submits) |
-| **Drag left meter** | Move the frosted capsule anywhere on screen |
-| **Click `■` or press `Esc` twice** | Stop immediately |
-| **Move your mouse** | Automatically yields pointer control back to you |
+| *"Open Brave"* · *"Open Files"* · *"Open Settings"* | Instant app launch (<20 ms local fast-path) |
+| *"Go to my desktop"* · *"Open Downloads"* | Shows desktop (`super+d`) or opens folder directly |
+| *"Play demo.mp4 on my desktop"* | Opens videos, audio, PDFs, or images under `~` via `open_file` |
+| *"Close this tab"* · *"New tab"* · *"Pause video"* | Zero-error keyboard shortcuts (`ctrl+w`, `ctrl+t`, `space`) |
+| *"Volume down"* · *"Mute"* | PipeWire system audio control (<20 ms local) |
+| *"Circle the search bar"* · *"Clear drawings"* | Click-through 60 FPS overlay highlights & notes |
+| *"When I snap my finger, close the tab"* | Saves a persistent `<40 ms` acoustic/phrase trigger (`snap`, `double_snap`, `clap`, `phrase`) |
 
-Run the unit & performance test suite and system check:
+## Controls
+
+- **Click top capsule** — Type a command directly (`Enter` submits)
+- **Drag left meter** — Move the frosted capsule anywhere
+- **Click `■` or press `Esc` twice** — Stop immediately
+- **Move your mouse** — Automatically yields pointer control back to you
+
+---
+
+## Measured Performance
+
+Benchmarked on `1920×1080` Linux desktop frames (`qwen3-vl:30b-a3b-instruct` via CUDA `llama-server --parallel 2` + `whisper-server` `large-v3-turbo-q8_0` over SSH tunnel):
+
+| Stage | Latency / Accuracy |
+| --- | --- |
+| On-the-fly snap / clap trigger (`src/triggers.rs`) | **<40 ms** (local CPU DSP) |
+| Filler stripping & fast-path (`src/fastpath.rs`) | **<20 ms** |
+| Whisper Large-v3-Turbo (`src/stt_http.rs`) | **~175 ms** |
+| VLM screen + tool call (`src/brain/http_vlm.rs`) | **~0.72 s** |
+| 2-pass zoomed click refine (`src/brain/grounding.rs`) | **+250–290 ms** · **6/6 hits, 1.3 px avg error** on 14–18 px icons (vs 4/6, 10.3 px 1-pass) |
+
+---
+
+## Tests
 
 ```bash
-cargo test
-./target/release/open-skydive doctor
-./target/release/open-skydive overlay-demo --seconds 5
+cargo test                  # Rust unit, performance & mock-server E2E suite
+cd desktop && npm test      # Tauri v2 IPC, security & engine E2E suite
 ```
-
----
-
-## Security & privacy
-
-- **Zero root privileges:** Uses unprivileged XDG Desktop Portals (`RemoteDesktop` + `ScreenCast`) with a one-time owner-only (`0600`) restore token.
-- **Loopback / TLS enforcement:** Refuses plaintext `http://` or `ws://` for any non-loopback endpoint; remote GPU servers stay private over encrypted SSH tunnels.
-- **No stored media:** Screen frames and mic audio stay strictly in bounded in-memory buffers and are never written to disk.
-- **Strict secret hygiene:** API keys travel in TLS headers (never URLs), are redacted from logs/errors, typing secrets/private keys is blocked, and `~/.config/open-skydive/config.toml` + `triggers.json` are written mode `0600`. See [SECURITY.md](SECURITY.md).
-
----
 
 ## License
 

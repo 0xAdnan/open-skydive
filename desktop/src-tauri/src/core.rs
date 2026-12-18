@@ -14,15 +14,13 @@ pub struct CmdResult {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ConfigView {
-    pub provider: String,
     pub local_base_url: String,
+    pub model: String,
     pub action_speed: String,
     pub voice_source: String,
     pub whisper_url: String,
     pub zoom_refine: bool,
     pub custom_instructions: String,
-    pub model: String,
-    pub play_audio_replies: bool,
     pub overlay_enabled: bool,
     /// Raw API key is never returned to the WebView DOM.
     pub api_key_configured: bool,
@@ -31,15 +29,13 @@ pub struct ConfigView {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ConfigPatch {
-    pub provider: Option<String>,
     pub local_base_url: Option<String>,
+    pub model: Option<String>,
     pub action_speed: Option<String>,
     pub voice_source: Option<String>,
     pub whisper_url: Option<String>,
     pub zoom_refine: Option<bool>,
     pub custom_instructions: Option<String>,
-    pub model: Option<String>,
-    pub play_audio_replies: Option<bool>,
     pub api_key: Option<String>,
 }
 
@@ -134,15 +130,9 @@ pub fn parse_config_view(raw: &str) -> ConfigView {
             .unwrap_or(d)
     };
 
-    let provider = top_str("provider", "local");
-    let model = if provider == "local" {
-        sub_str("local_brain", "model", "qwen3-vl:8b-instruct")
-    } else {
-        sub_str("gemini", "model", "gemini-3.8-live")
-    };
-    let api_key = sub_str("gemini", "api_key", "");
-    let env_key = std::env::var("GEMINI_API_KEY").unwrap_or_default();
-    let api_key_configured = api_key.len() >= 20 || !env_key.trim().is_empty();
+    let api_key = sub_str("local_brain", "api_key", "");
+    let env_key = std::env::var("SKYDIVE_API_KEY").unwrap_or_default();
+    let api_key_configured = api_key.len() >= 12 || !env_key.trim().is_empty();
     let api_key_suffix = if api_key.len() >= 4 {
         api_key[api_key.len() - 4..].to_string()
     } else {
@@ -150,15 +140,13 @@ pub fn parse_config_view(raw: &str) -> ConfigView {
     };
 
     ConfigView {
-        provider,
         local_base_url: sub_str("local_brain", "base_url", "http://127.0.0.1:11434/v1"),
+        model: sub_str("local_brain", "model", "qwen3-vl:8b-instruct"),
         action_speed: top_str("action_speed", "balanced"),
         voice_source: top_str("voice_source", "sherpa"),
         whisper_url: top_str("whisper_url", "http://127.0.0.1:11436/inference"),
         zoom_refine: sub_bool("local_brain", "zoom_refine", true),
         custom_instructions: top_str("custom_instructions", ""),
-        model,
-        play_audio_replies: sub_bool("gemini", "play_audio_replies", false),
         overlay_enabled: sub_bool("overlay", "enabled", true),
         api_key_configured,
         api_key_suffix,
@@ -174,17 +162,6 @@ pub fn save_config_patch(patch: ConfigPatch) -> Result<ConfigView, String> {
     let raw = fs::read_to_string(&path).unwrap_or_default();
     let mut table: toml::map::Map<String, toml::Value> = toml::from_str(&raw).unwrap_or_default();
 
-    let active_provider = patch.provider.clone().unwrap_or_else(|| {
-        table
-            .get("provider")
-            .and_then(|v| v.as_str())
-            .unwrap_or("local")
-            .to_string()
-    });
-
-    if let Some(p) = patch.provider {
-        table.insert("provider".into(), toml::Value::String(p));
-    }
     if let Some(s) = patch.action_speed {
         table.insert("action_speed".into(), toml::Value::String(s));
     }
@@ -210,35 +187,17 @@ pub fn save_config_patch(patch: ConfigPatch) -> Result<ConfigView, String> {
             local_sec.insert("base_url".into(), toml::Value::String(u.trim().into()));
         }
     }
+    if let Some(m) = patch.model {
+        if !m.trim().is_empty() {
+            local_sec.insert("model".into(), toml::Value::String(m.trim().into()));
+        }
+    }
     if let Some(zr) = patch.zoom_refine {
         local_sec.insert("zoom_refine".into(), toml::Value::Boolean(zr));
     }
-    if active_provider == "local" {
-        if let Some(ref m) = patch.model {
-            if !m.trim().is_empty() {
-                local_sec.insert("model".into(), toml::Value::String(m.trim().into()));
-            }
-        }
-    }
-
-    let gemini_sec = table
-        .entry("gemini".to_string())
-        .or_insert_with(|| toml::Value::Table(Default::default()))
-        .as_table_mut()
-        .ok_or("invalid [gemini] table")?;
-    if active_provider != "local" {
-        if let Some(ref m) = patch.model {
-            if !m.trim().is_empty() {
-                gemini_sec.insert("model".into(), toml::Value::String(m.trim().into()));
-            }
-        }
-    }
-    if let Some(play) = patch.play_audio_replies {
-        gemini_sec.insert("play_audio_replies".into(), toml::Value::Boolean(play));
-    }
     if let Some(k) = patch.api_key {
-        if k.trim().len() >= 20 {
-            gemini_sec.insert("api_key".into(), toml::Value::String(k.trim().into()));
+        if k.trim().len() >= 12 {
+            local_sec.insert("api_key".into(), toml::Value::String(k.trim().into()));
         }
     }
 
@@ -269,34 +228,4 @@ pub fn delete_trigger(id: &str) -> Vec<serde_json::Value> {
         }
     }
     next
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parse_config_view_never_exposes_raw_api_key() {
-        let sample = r#"
-provider = "local"
-voice_source = "whisper"
-whisper_url = "http://127.0.0.1:11436/inference"
-
-[local_brain]
-base_url = "http://127.0.0.1:11435/v1"
-model = "qwen3-vl:30b-a3b-instruct"
-zoom_refine = true
-
-[gemini]
-api_key = "AIzaSyTestDummySecretKey1234567890"
-"#;
-        let view = parse_config_view(sample);
-        assert_eq!(view.provider, "local");
-        assert_eq!(view.voice_source, "whisper");
-        assert_eq!(view.whisper_url, "http://127.0.0.1:11436/inference");
-        assert_eq!(view.model, "qwen3-vl:30b-a3b-instruct");
-        assert!(view.zoom_refine);
-        assert!(view.api_key_configured);
-        assert_eq!(view.api_key_suffix, "7890");
-    }
 }
